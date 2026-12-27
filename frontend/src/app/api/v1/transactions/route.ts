@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { fail, ok, requireAuth } from '@/lib/api/http';
+import { assertLocalStorageAllowed, getUploadsDir } from '@/lib/config/runtime';
 import { getDb } from '@/lib/db/client';
 import {
   createBalanceAdjustment,
@@ -76,7 +77,8 @@ async function persistReceipt(
     throw new Error('Receipt file must be between 1 byte and 5 MB');
   }
 
-  const uploadsDir = path.join(process.cwd(), 'data', 'uploads');
+  assertLocalStorageAllowed();
+  const uploadsDir = getUploadsDir();
   fs.mkdirSync(uploadsDir, { recursive: true });
   const storedFilename = `${randomUUID()}${ext}`;
   const fullPath = path.join(uploadsDir, storedFilename);

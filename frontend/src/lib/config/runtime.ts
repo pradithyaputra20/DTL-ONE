@@ -1,0 +1,89 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+export function getLaravelApiUrl(): string | null {
+  const raw = process.env.LARAVEL_API_URL?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return raw.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function isExternalLaravelBackendEnabled(): boolean {
+  return Boolean(getLaravelApiUrl());
+}
+
+export function isServerlessReadOnlyEnv(): boolean {
+  return (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME) ||
+    Boolean(process.env.NETLIFY)
+  );
+}
+
+export function assertLocalStorageAllowed(): void {
+  if (process.env.DTL_REQUIRE_LARAVEL_API === 'true' && !isExternalLaravelBackendEnabled()) {
+    throw new Error(
+      'LARAVEL_API_URL must be configured when DTL_REQUIRE_LARAVEL_API=true. Next.js local SQLite storage is disabled.'
+    );
+  }
+}
+
+export function getLocalDataDir(): string {
+  const explicit = process.env.DTL_DATA_DIR?.trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  // Serverless runtimes (Vercel, Lambda, Netlify) mount /var/task read-only.
+  // Never create persistent directories inside the deployment bundle; fall back to ephemeral /tmp.
+  if (isServerlessReadOnlyEnv()) {
+    return path.join(os.tmpdir(), 'dtl-one');
+  }
+  return path.join(process.cwd(), 'data');
+}
+
+export function getDbPath(): string {
+  const explicit = process.env.DTL_DB_PATH?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  return path.join(getLocalDataDir(), 'dtl_one.db');
+}
+
+export function getUploadsDir(): string {
+  const explicit = process.env.DTL_UPLOADS_DIR?.trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  return path.join(getLocalDataDir(), 'uploads');
+}
+
+export async function withTempFile<T>(
+  prefix: string,
+  ext: string,
+  fn: (filePath: string) => Promise<T> | T
+): Promise<T> {
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeExt = ext.startsWith('.') ? ext : `.${ext}`;
+  const filePath = path.join(os.tmpdir(), `${safePrefix}-${randomUUID()}${safeExt}`);
+  try {
+    return await fn(filePath);
+  } finally {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // Ignore cleanup failures on already-removed ephemeral temp files.
+    }
+  }
+}

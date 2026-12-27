@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { cookies } from 'next/headers';
 import type { NextRequest } from 'next/server';
+import { getLaravelApiUrl, isExternalLaravelBackendEnabled } from '@/lib/config/runtime';
 import { getDb } from '@/lib/db/client';
 import type { SessionUser, UserRole, WorkspaceSummary } from '@/types/finance';
 
@@ -15,8 +16,9 @@ export function hashSessionToken(token: string): string {
 export function createSession(
   userId: number,
   activeWorkspaceId?: number,
-  db: DatabaseSync = getDb()
+  db?: DatabaseSync
 ): { token: string; expiresAt: string } {
+  const database = db ?? getDb();
   const token = randomBytes(32).toString('base64url');
   const tokenHash = hashSessionToken(token);
   const now = new Date();
@@ -24,7 +26,7 @@ export function createSession(
 
   let wsId = activeWorkspaceId;
   if (!wsId) {
-    const first = db
+    const first = database
       .prepare(`
         SELECT workspace_id FROM workspace_members
         WHERE user_id = ? AND status = 'active'
@@ -34,7 +36,7 @@ export function createSession(
     wsId = first?.workspace_id;
   }
 
-  db.prepare(`
+  database.prepare(`
     INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
     VALUES (?, ?, ?, ?, ?)
   `).run(tokenHash, userId, wsId ?? null, expires.toISOString(), now.toISOString());
@@ -45,9 +47,10 @@ export function createSession(
 export function loadUserWithWorkspaces(
   userId: number,
   preferredWorkspaceId: number | null,
-  db: DatabaseSync = getDb()
+  db?: DatabaseSync
 ): SessionUser | null {
-  const row = db
+  const database = db ?? getDb();
+  const row = database
     .prepare(`
       SELECT u.id, u.name, u.email, u.role, u.status,
              s.default_currency, s.timezone, s.date_format, s.theme, s.hide_balance, s.payday_day
@@ -59,7 +62,7 @@ export function loadUserWithWorkspaces(
 
   if (!row || row.status !== 'active') return null;
 
-  const workspaceRows = db
+  const workspaceRows = database
     .prepare(`
       SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, m.role
       FROM workspaces w
@@ -102,11 +105,12 @@ export function loadUserWithWorkspaces(
 
 export function getSessionUserFromToken(
   token: string | undefined,
-  db: DatabaseSync = getDb()
+  db?: DatabaseSync
 ): SessionUser | null {
   if (!token) return null;
+  const database = db ?? getDb();
   const tokenHash = hashSessionToken(token);
-  const sess = db
+  const sess = database
     .prepare(`
       SELECT user_id, active_workspace_id, expires_at
       FROM sessions
@@ -116,29 +120,61 @@ export function getSessionUserFromToken(
 
   if (!sess) return null;
   if (new Date(sess.expires_at).getTime() <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
     return null;
   }
-  return loadUserWithWorkspaces(sess.user_id, sess.active_workspace_id, db);
+  return loadUserWithWorkspaces(sess.user_id, sess.active_workspace_id, database);
 }
 
 export function getSessionUserFromRequest(req: NextRequest): SessionUser | null {
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
   return getSessionUserFromToken(token);
 }
 
 export async function getSessionUserServer(): Promise<SessionUser | null> {
   const cookieStore = await cookies();
+
+  if (isExternalLaravelBackendEnabled()) {
+    const laravelBase = getLaravelApiUrl();
+    const cookieHeader = cookieStore.toString();
+    if (!laravelBase || !cookieHeader) return null;
+    try {
+      const res = await fetch(`${laravelBase}/auth/me`, {
+        headers: {
+          cookie: cookieHeader,
+          accept: 'application/json',
+        },
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const payload = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        data?: SessionUser;
+      } | null;
+      return payload?.success && payload.data ? payload.data : null;
+    } catch {
+      return null;
+    }
+  }
+
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
   return getSessionUserFromToken(token);
 }
 
-export function setActiveWorkspaceForToken(token: string, workspaceId: number, userId: number, db: DatabaseSync = getDb()): boolean {
-  const membership = db
+export function setActiveWorkspaceForToken(
+  token: string,
+  workspaceId: number,
+  userId: number,
+  db?: DatabaseSync
+): boolean {
+  const database = db ?? getDb();
+  const membership = database
     .prepare(`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`)
     .get(workspaceId, userId);
   if (!membership) return false;
-  db.prepare(`UPDATE sessions SET active_workspace_id = ? WHERE token_hash = ? AND user_id = ?`).run(
+  database.prepare(`UPDATE sessions SET active_workspace_id = ? WHERE token_hash = ? AND user_id = ?`).run(
     workspaceId,
     hashSessionToken(token),
     userId
@@ -146,22 +182,25 @@ export function setActiveWorkspaceForToken(token: string, workspaceId: number, u
   return true;
 }
 
-export function destroySession(token: string | undefined, db: DatabaseSync = getDb()): void {
+export function destroySession(token: string | undefined, db?: DatabaseSync): void {
   if (!token) return;
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+  const database = db ?? getDb();
+  database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
 }
 
-export function destroyAllUserSessions(userId: number, db: DatabaseSync = getDb()): void {
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+export function destroyAllUserSessions(userId: number, db?: DatabaseSync): void {
+  const database = db ?? getDb();
+  database.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
 }
 
 export function assertWorkspaceMember(
   user: SessionUser,
   requestedWorkspaceId?: number | null,
-  db: DatabaseSync = getDb()
+  db?: DatabaseSync
 ): { workspaceId: number; role: UserRole } | null {
+  const database = db ?? getDb();
   const targetId = requestedWorkspaceId && requestedWorkspaceId > 0 ? requestedWorkspaceId : user.activeWorkspaceId;
-  const row = db
+  const row = database
     .prepare(`SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`)
     .get(targetId, user.id) as { role: string } | undefined;
   if (!row) return null;

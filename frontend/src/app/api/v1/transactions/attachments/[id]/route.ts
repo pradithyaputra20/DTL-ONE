@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { fail, parseIntId, requireAuth } from '@/lib/api/http';
+import { getUploadsDir } from '@/lib/config/runtime';
 import { getDb } from '@/lib/db/client';
 
 export const runtime = 'nodejs';
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     return fail('Attachment not found', 404);
   }
 
-  const uploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
+  const uploadsDir = path.resolve(getUploadsDir());
   const safeStored = path.basename(row.stored_filename);
   const fullPath = path.resolve(uploadsDir, safeStored);
 

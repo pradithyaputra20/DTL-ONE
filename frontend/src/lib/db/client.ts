@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { assertLocalStorageAllowed, getDbPath } from '@/lib/config/runtime';
 import { initSchema } from './schema';
 import { seedIfEmpty } from './seed';
+
+export { getDbPath };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -11,14 +14,8 @@ declare global {
   var __dtlOneDbPath: string | undefined;
 }
 
-export function getDbPath(): string {
-  if (process.env.DTL_DB_PATH) {
-    return process.env.DTL_DB_PATH;
-  }
-  return path.join(process.cwd(), 'data', 'dtl_one.db');
-}
-
 export function getDb(): DatabaseSync {
+  assertLocalStorageAllowed();
   const targetPath = getDbPath();
   if (globalThis.__dtlOneDb && globalThis.__dtlOneDbPath === targetPath) {
     return globalThis.__dtlOneDb;
