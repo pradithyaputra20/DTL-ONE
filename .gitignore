@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+backend/vendor/
+
+# Build & generated artifacts
+.next/
+out/
+build/
+dist/
+next-env.d.ts
+*.tsbuildinfo
+
+# Local databases & private uploads
+frontend/data/
+*.db
+*.db-wal
+*.db-shm
+backend/storage/app/private/*
+!backend/storage/app/private/.gitkeep
+
+# Environment files & secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

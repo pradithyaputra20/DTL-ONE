@@ -1,0 +1,71 @@
+/* DTL ONE Design Tokens: derived from Stitch project 18370991315797048345 */
+
+:root {
+  color-scheme: light;
+
+  /* Brand & Shell */
+  --dtl-sidebar: #11130f;
+  --dtl-sidebar-deep: #0b0c09;
+  --dtl-sidebar-hover: #1f221b;
+  --dtl-secondary: #1b1e17;
+  --dtl-secondary-hover: #2a2e24;
+  --dtl-primary: #d7ff45;
+  --dtl-on-primary: #11130f;
+  --dtl-on-secondary: #ffffff;
+  --dtl-on-sidebar: #ffffff;
+  --dtl-muted-nav: #b0b0a9;
+
+  /* Light Surfaces & Typography */
+  --dtl-bg: #f5f5f3;
+  --dtl-surface: #ffffff;
+  --dtl-surface-elevated: #ecece9;
+  --dtl-on-surface: #171717;
+  --dtl-on-surface-variant: #595954;
+  --dtl-outline: #e8e8e5;
+  --dtl-outline-strong: #d4d4cf;
+  --dtl-lime-tint: #f1f5d8;
+
+  /* Semantic Financial Colors */
+  --dtl-income: #246a37;
+  --dtl-income-bg: #e8f5ec;
+  --dtl-expense: #b93232;
+  --dtl-expense-bg: #fbecec;
+  --dtl-expense-soft: #f3b6b6;
+  --dtl-warning: #855c18;
+  --dtl-warning-bg: #fef6e6;
+
+  /* Focus & Shadows */
+  --dtl-focus-ring: #1b1e17;
+  --dtl-shadow-overlay: 0 12px 32px rgba(17, 19, 15, 0.18);
+  --dtl-scrim: rgba(11, 12, 9, 0.52);
+
+  /* Fonts */
+  --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'Spline Sans Mono', ui-monospace, monospace;
+}
+
+html.dark {
+  color-scheme: dark;
+
+  --dtl-bg: #0e100c;
+  --dtl-surface: #171a14;
+  --dtl-surface-elevated: #22261e;
+  --dtl-on-surface: #f4f4f0;
+  --dtl-on-surface-variant: #b3b3aa;
+  --dtl-outline: #2c3126;
+  --dtl-outline-strong: #3c4235;
+  --dtl-lime-tint: #252b14;
+
+  --dtl-income: #63cf7e;
+  --dtl-income-bg: #172b1e;
+  --dtl-expense: #f28b82;
+  --dtl-expense-bg: #311a1a;
+  --dtl-expense-soft: #f3b6b6;
+  --dtl-warning: #ebc06a;
+  --dtl-warning-bg: #2e2412;
+
+  --dtl-focus-ring: #d7ff45;
+  --dtl-shadow-overlay: 0 16px 36px rgba(0, 0, 0, 0.48);
+  --dtl-scrim: rgba(0, 0, 0, 0.68);
+}
