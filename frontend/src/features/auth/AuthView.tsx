@@ -2,11 +2,9 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/api/client';
 
 export function AuthView({ mode }: { mode: 'login' | 'register' }) {
-  const router = useRouter();
   const isLogin = mode === 'login';
 
   const [name, setName] = useState('');
@@ -49,8 +47,9 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
       return;
     }
 
-    router.push('/');
-    router.refresh();
+    // Full document navigation guarantees the newly set HttpOnly cookie is sent
+    // cleanly to SSR without reusing any prefetched unauthenticated redirect.
+    window.location.assign('/');
   };
 
   return (

@@ -1,16 +1,81 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { cookies } from 'next/headers';
 import type { NextRequest } from 'next/server';
-import { getLaravelApiUrl, isExternalLaravelBackendEnabled } from '@/lib/config/runtime';
+import {
+  getLaravelApiUrl,
+  getSessionSecret,
+  isExternalLaravelBackendEnabled,
+  isServerlessReadOnlyEnv,
+  shouldUseSecureCookie,
+} from '@/lib/config/runtime';
 import { getDb } from '@/lib/db/client';
 import type { SessionUser, UserRole, WorkspaceSummary } from '@/types/finance';
 
 export const SESSION_COOKIE_NAME = 'dtl_one_session';
 const SESSION_TTL_DAYS = 7;
 
+interface SignedSessionPayload {
+  sid: string;
+  uid: number;
+  email: string;
+  wsId: number | null;
+  iat: number;
+  exp: number;
+}
+
 export function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
+}
+
+function signPayload(payloadB64: string): string {
+  return createHmac('sha256', getSessionSecret()).update(payloadB64).digest('base64url');
+}
+
+function buildSignedSessionToken(payload: SignedSessionPayload): string {
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = signPayload(payloadB64);
+  return `v1.${payloadB64}.${sig}`;
+}
+
+export function verifySignedSessionToken(token: string): SignedSessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  const [, payloadB64, providedSig] = parts;
+  if (!payloadB64 || !providedSig) return null;
+
+  const expectedSig = signPayload(payloadB64);
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<SignedSessionPayload>;
+    if (
+      typeof parsed.sid !== 'string' ||
+      !Number.isInteger(parsed.uid) ||
+      Number(parsed.uid) <= 0 ||
+      typeof parsed.email !== 'string' ||
+      !parsed.email ||
+      typeof parsed.iat !== 'number' ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (parsed.exp <= Date.now()) {
+      return null;
+    }
+    return {
+      sid: parsed.sid,
+      uid: Number(parsed.uid),
+      email: parsed.email,
+      wsId: typeof parsed.wsId === 'number' && parsed.wsId > 0 ? parsed.wsId : null,
+      iat: parsed.iat,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function createSession(
@@ -19,10 +84,12 @@ export function createSession(
   db?: DatabaseSync
 ): { token: string; expiresAt: string } {
   const database = db ?? getDb();
-  const token = randomBytes(32).toString('base64url');
-  const tokenHash = hashSessionToken(token);
-  const now = new Date();
-  const expires = new Date(now.getTime() + SESSION_TTL_DAYS * 86400_000);
+  const userRow = database
+    .prepare('SELECT email FROM users WHERE id = ? AND status = ?')
+    .get(userId, 'active') as { email: string } | undefined;
+  if (!userRow) {
+    throw new Error('Cannot create session for inactive or missing user');
+  }
 
   let wsId = activeWorkspaceId;
   if (!wsId) {
@@ -36,12 +103,24 @@ export function createSession(
     wsId = first?.workspace_id;
   }
 
+  const nowMs = Date.now();
+  const expMs = nowMs + SESSION_TTL_DAYS * 86400_000;
+  const expiresAt = new Date(expMs).toISOString();
+  const token = buildSignedSessionToken({
+    sid: randomBytes(16).toString('hex'),
+    uid: userId,
+    email: userRow.email.toLowerCase(),
+    wsId: wsId ?? null,
+    iat: nowMs,
+    exp: expMs,
+  });
+
   database.prepare(`
     INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
     VALUES (?, ?, ?, ?, ?)
-  `).run(tokenHash, userId, wsId ?? null, expires.toISOString(), now.toISOString());
+  `).run(hashSessionToken(token), userId, wsId ?? null, expiresAt, new Date(nowMs).toISOString());
 
-  return { token, expiresAt: expires.toISOString() };
+  return { token, expiresAt };
 }
 
 export function loadUserWithWorkspaces(
@@ -110,6 +189,37 @@ export function getSessionUserFromToken(
   if (!token) return null;
   const database = db ?? getDb();
   const tokenHash = hashSessionToken(token);
+
+  if (token.startsWith('v1.')) {
+    const payload = verifySignedSessionToken(token);
+    if (!payload) return null;
+
+    const sess = database
+      .prepare('SELECT active_workspace_id, expires_at FROM sessions WHERE token_hash = ?')
+      .get(tokenHash) as { active_workspace_id: number | null; expires_at: string } | undefined;
+
+    if (sess && new Date(sess.expires_at).getTime() <= Date.now()) {
+      return null;
+    }
+
+    // In persistent local mode, enforce DB session row existence so logout/revocation is immediate.
+    // In ephemeral serverless mode (Vercel /tmp), containers do not share SQLite files, so accept
+    // cryptographically verified signed tokens after confirming the user is still active in this container.
+    if (!isServerlessReadOnlyEnv() && !sess) {
+      return null;
+    }
+
+    const userCheck = database
+      .prepare('SELECT id, email, status FROM users WHERE id = ?')
+      .get(payload.uid) as { id: number; email: string; status: string } | undefined;
+    if (!userCheck || userCheck.status !== 'active') return null;
+    if (userCheck.email.toLowerCase() !== payload.email.toLowerCase()) return null;
+
+    const preferredWs = sess?.active_workspace_id ?? payload.wsId;
+    return loadUserWithWorkspaces(payload.uid, preferredWs, database);
+  }
+
+  // Legacy opaque token lookup for existing local sessions.
   const sess = database
     .prepare(`
       SELECT user_id, active_workspace_id, expires_at
@@ -168,24 +278,56 @@ export function setActiveWorkspaceForToken(
   workspaceId: number,
   userId: number,
   db?: DatabaseSync
-): boolean {
+): { ok: boolean; rotatedToken?: string; expiresAt?: string } {
   const database = db ?? getDb();
   const membership = database
     .prepare(`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`)
     .get(workspaceId, userId);
-  if (!membership) return false;
+  if (!membership) return { ok: false };
+
+  const oldHash = hashSessionToken(token);
+  if (token.startsWith('v1.')) {
+    const verified = verifySignedSessionToken(token);
+    if (verified && verified.uid === userId) {
+      const rotatedToken = buildSignedSessionToken({
+        ...verified,
+        wsId: workspaceId,
+      });
+      const expiresAt = new Date(verified.exp).toISOString();
+      database.prepare('DELETE FROM sessions WHERE token_hash = ? AND user_id = ?').run(oldHash, userId);
+      database.prepare(`
+        INSERT OR REPLACE INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(hashSessionToken(rotatedToken), userId, workspaceId, expiresAt, new Date().toISOString());
+      return { ok: true, rotatedToken, expiresAt };
+    }
+  }
+
   database.prepare(`UPDATE sessions SET active_workspace_id = ? WHERE token_hash = ? AND user_id = ?`).run(
     workspaceId,
-    hashSessionToken(token),
+    oldHash,
     userId
   );
-  return true;
+  return { ok: true };
 }
 
 export function destroySession(token: string | undefined, db?: DatabaseSync): void {
   if (!token) return;
   const database = db ?? getDb();
-  database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+  const tokenHash = hashSessionToken(token);
+  if (isServerlessReadOnlyEnv() && token.startsWith('v1.')) {
+    const verified = verifySignedSessionToken(token);
+    if (verified) {
+      // Keep a tombstone row so replaying a logged-out signed token is rejected immediately
+      // while still allowing valid signed tokens issued by sibling serverless containers.
+      database.prepare(`
+        INSERT OR REPLACE INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
+        VALUES (?, ?, NULL, ?, ?)
+      `).run(tokenHash, verified.uid, new Date(0).toISOString(), new Date().toISOString());
+      return;
+    }
+  }
+  database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
 export function destroyAllUserSessions(userId: number, db?: DatabaseSync): void {
@@ -208,11 +350,25 @@ export function assertWorkspaceMember(
 }
 
 export function cookieOptions(expiresAt: string) {
+  const expires = new Date(expiresAt);
+  const maxAge = Math.max(0, Math.floor((expires.getTime() - Date.now()) / 1000));
   return {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production' && process.env.ALLOW_INSECURE_COOKIE !== 'true',
+    secure: shouldUseSecureCookie(),
     path: '/',
-    expires: new Date(expiresAt),
+    expires,
+    maxAge,
+  };
+}
+
+export function clearCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: shouldUseSecureCookie(),
+    path: '/',
+    expires: new Date(0),
+    maxAge: 0,
   };
 }

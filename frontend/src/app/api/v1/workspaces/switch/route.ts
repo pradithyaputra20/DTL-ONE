@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { fail, ok, requireAuth } from '@/lib/api/http';
 import {
+  cookieOptions,
   loadUserWithWorkspaces,
   SESSION_COOKIE_NAME,
   setActiveWorkspaceForToken,
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
   }
 
   const switched = setActiveWorkspaceForToken(token, workspaceId, auth.user.id);
-  if (!switched) {
+  if (!switched.ok) {
     return fail('You do not have access to this workspace', 403);
   }
 
@@ -35,5 +36,9 @@ export async function POST(req: NextRequest) {
     return fail('Failed to reload user session', 500);
   }
 
-  return ok(updatedUser, 'Workspace switched');
+  const response = ok(updatedUser, 'Workspace switched');
+  if (switched.rotatedToken && switched.expiresAt) {
+    response.cookies.set(SESSION_COOKIE_NAME, switched.rotatedToken, cookieOptions(switched.expiresAt));
+  }
+  return response;
 }

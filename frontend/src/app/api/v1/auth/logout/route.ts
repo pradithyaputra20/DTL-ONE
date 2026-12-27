@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ok } from '@/lib/api/http';
 import {
+  clearCookieOptions,
   destroyAllUserSessions,
   destroySession,
   getSessionUserFromToken,
@@ -27,13 +28,6 @@ export async function POST(req: NextRequest) {
   }
 
   const response = ok({ loggedOut: true, allSessions }, 'Signed out');
-  response.cookies.set(SESSION_COOKIE_NAME, '', {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production' && process.env.ALLOW_INSECURE_COOKIE !== 'true',
-    path: '/',
-    expires: new Date(0),
-    maxAge: 0,
-  });
+  response.cookies.set(SESSION_COOKIE_NAME, '', clearCookieOptions());
   return response;
 }

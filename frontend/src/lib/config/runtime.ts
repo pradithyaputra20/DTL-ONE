@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 export function getLaravelApiUrl(): string | null {
   const raw = process.env.LARAVEL_API_URL?.trim();
@@ -65,6 +65,23 @@ export function getUploadsDir(): string {
     return path.resolve(explicit);
   }
   return path.join(getLocalDataDir(), 'uploads');
+}
+
+export function getSessionSecret(): string {
+  const explicit = process.env.AUTH_SECRET?.trim() || process.env.SESSION_SECRET?.trim();
+  if (explicit) return explicit;
+  // Deterministic per-deployment fallback so all serverless containers in one Vercel
+  // deployment share the same HMAC verification key. Set AUTH_SECRET explicitly in production.
+  const scope =
+    process.env.VERCEL_PROJECT_ID?.trim() ||
+    process.env.VERCEL_URL?.trim() ||
+    'dtl-one-local-dev';
+  return createHmac('sha256', 'dtl-one-session-key-v1').update(scope).digest('hex');
+}
+
+export function shouldUseSecureCookie(): boolean {
+  if (process.env.ALLOW_INSECURE_COOKIE === 'true') return false;
+  return process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
 }
 
 export async function withTempFile<T>(

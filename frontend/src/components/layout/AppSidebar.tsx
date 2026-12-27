@@ -61,7 +61,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const currency = activeWorkspace?.defaultCurrency ?? user.defaultCurrency ?? 'IDR';
 
   const isActive = (href: string) => {
-    if (href === '/') return pathname === '/';
+    if (href === '/') return pathname === '/' || pathname === '/dashboard';
     return pathname === href || pathname.startsWith(`${href}/`);
   };
 

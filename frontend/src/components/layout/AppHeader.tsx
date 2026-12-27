@@ -23,7 +23,7 @@ const PAGE_TITLES: Array<{ match: string; title: string }> = [
 ];
 
 function resolvePageTitle(pathname: string): string {
-  if (pathname === '/') return 'Overview';
+  if (pathname === '/' || pathname === '/dashboard') return 'Overview';
   const found = PAGE_TITLES.find((item) => pathname === item.match || pathname.startsWith(`${item.match}/`));
   return found ? found.title : 'DTL ONE';
 }
