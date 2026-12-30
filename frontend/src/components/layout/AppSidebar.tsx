@@ -30,6 +30,15 @@ const SECONDARY_NAV: NavItem[] = [
   { href: '/ai-assistant', label: 'AI Assistant', icon: 'forum' },
 ];
 
+const MAINTENANCE_NAV: NavItem[] = [
+  { href: '/maintenance', label: 'Maintenance Center', icon: 'build' },
+  { href: '/maintenance/stock', label: 'Stock', icon: 'inventory_2' },
+  { href: '/maintenance/history', label: 'History', icon: 'history' },
+  { href: '/maintenance/reports', label: 'Report', icon: 'assessment' },
+  { href: '/maintenance/categories', label: 'Stock & Categories', icon: 'category' },
+  { href: '/maintenance/vehicles', label: 'Vehicle Status & Calendar', icon: 'local_shipping' },
+];
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'U';
@@ -62,6 +71,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   const isActive = (href: string) => {
     if (href === '/') return pathname === '/' || pathname === '/dashboard';
+    if (href === '/maintenance') return pathname === '/maintenance';
     return pathname === href || pathname.startsWith(`${href}/`);
   };
 
@@ -199,10 +209,15 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
       </div>
 
-      <nav aria-label="Primary navigation" className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-2 flex flex-col gap-0.5">
+      <nav aria-label="Primary navigation" className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden dtl-no-scrollbar px-4 py-2 flex flex-col gap-0.5">
         {PRIMARY_NAV.map(renderNavLink)}
         <div className="my-2 border-t border-dtl-navy-hover" role="separator" />
         {SECONDARY_NAV.map(renderNavLink)}
+        <div className="my-2 border-t border-dtl-navy-hover" role="separator" />
+        <p className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-dtl-muted-nav">
+          Maintenance
+        </p>
+        {MAINTENANCE_NAV.map(renderNavLink)}
       </nav>
 
       <div className="shrink-0 p-4 border-t border-dtl-navy-hover flex items-center justify-between gap-2.5">
@@ -260,7 +275,7 @@ export function AppSidebar({
             role="dialog"
             aria-modal="true"
             aria-label="Navigation menu"
-            className="w-72 max-w-[85vw] h-full bg-sidebar text-on-sidebar border-r border-dtl-navy-hover overflow-y-auto"
+            className="w-72 max-w-[85vw] h-full bg-sidebar text-on-sidebar border-r border-dtl-navy-hover overflow-y-auto dtl-no-scrollbar"
             style={{ boxShadow: 'var(--dtl-shadow-overlay)' }}
           >
             <SidebarContent onNavigate={onCloseMobile} />

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertLocalStorageAllowed, getDbPath } from '@/lib/config/runtime';
 import { initSchema } from './schema';
-import { seedIfEmpty } from './seed';
+import { ensureMaintenanceSeeded, seedIfEmpty } from './seed';
 
 export { getDbPath };
 
@@ -26,6 +26,7 @@ export function getDb(): DatabaseSync {
   const db = new DatabaseSync(targetPath);
   initSchema(db);
   seedIfEmpty(db);
+  ensureMaintenanceSeeded(db);
   globalThis.__dtlOneDb = db;
   globalThis.__dtlOneDbPath = targetPath;
   return db;

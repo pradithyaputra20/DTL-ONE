@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { fail, ok, requireAuth } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
+import { getVehicleCalendarEvents } from '@/lib/maintenance/inventory';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -125,6 +126,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
   const expenseMinor = transactions
     .filter((t) => t.transactionType === 'expense')
     .reduce((acc, t) => acc + t.amountMinor, 0);
+  const vehicleEvents = getVehicleCalendarEvents(db, auth.workspaceId, date, date);
 
   return ok({
     date,
@@ -132,5 +134,6 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
     expenseMinor,
     transactions,
     bills,
+    vehicleEvents,
   });
 }

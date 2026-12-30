@@ -10,6 +10,7 @@ import {
   StatusBadge,
 } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatMoney, formatShortDate } from '@/lib/formatters/client';
 import type { SplitBillRecord } from '@/types/finance';
 
@@ -408,13 +409,12 @@ export function SplitBillsView() {
               <label htmlFor="sb-total" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Total ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="sb-total"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={totalAmount}
-                onChange={(e) => setTotalAmount(e.target.value)}
+                onValueChange={(canonical) => setTotalAmount(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -499,18 +499,17 @@ export function SplitBillsView() {
                   required
                 />
                 {method !== 'equal' ? (
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <FormattedNumberInput
+                    padDecimals={method === 'percentage' ? 0 : 2}
+                    maxDecimals={2}
                     value={row.value}
-                    onChange={(e) =>
+                    onValueChange={(canonical) =>
                       setRows((prev) =>
-                        prev.map((r) => (r.key === row.key ? { ...r, value: e.target.value } : r))
+                        prev.map((r) => (r.key === row.key ? { ...r, value: canonical } : r))
                       )
                     }
                     placeholder={method === 'percentage' ? '%' : currency}
-                    aria-label={`Participant ${idx + 1} share`}
+                    ariaLabel={`Participant ${idx + 1} share`}
                     className="w-28 px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface text-right tabular-nums"
                     required
                   />

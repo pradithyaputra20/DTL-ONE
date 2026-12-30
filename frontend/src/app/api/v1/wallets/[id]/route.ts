@@ -107,10 +107,11 @@ export async function PUT(req: NextRequest, context: RouteContext) {
 
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, name, folder_id, include_in_total, institution_name, wallet_type FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
+    .prepare('SELECT id, name, icon, folder_id, include_in_total, institution_name, wallet_type FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
     .get(walletId, auth.workspaceId) as {
     id: number;
     name: string;
+    icon: string | null;
     folder_id: number | null;
     include_in_total: number;
     institution_name: string | null;
@@ -122,6 +123,7 @@ export async function PUT(req: NextRequest, context: RouteContext) {
   try {
     const body = (await req.json().catch(() => null)) as {
       name?: unknown;
+      icon?: unknown;
       folderId?: unknown;
       includeInTotal?: unknown;
       institutionName?: unknown;
@@ -167,15 +169,19 @@ export async function PUT(req: NextRequest, context: RouteContext) {
         : null)
       : existing.institution_name;
 
+    const nextIcon = body?.icon !== undefined
+      ? (typeof body.icon === 'string' && body.icon.trim() ? body.icon.trim().slice(0, 64) : null)
+      : existing.icon;
+
     const now = new Date().toISOString();
 
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare(`
         UPDATE wallets
-        SET name = ?, folder_id = ?, include_in_total = ?, institution_name = ?, updated_at = ?
+        SET name = ?, icon = ?, folder_id = ?, include_in_total = ?, institution_name = ?, updated_at = ?
         WHERE id = ? AND workspace_id = ?
-      `).run(nextName, nextFolderId, nextInclude, nextInstitution, now, walletId, auth.workspaceId);
+      `).run(nextName, nextIcon, nextFolderId, nextInclude, nextInstitution, now, walletId, auth.workspaceId);
 
       if (body?.creditCard) {
         const existingCc = db

@@ -118,10 +118,10 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`dtl-modal-enter w-full ${maxWidth} max-h-[90vh] overflow-y-auto bg-surface text-on-surface border border-outline rounded-lg`}
+        className={`dtl-modal-enter dtl-glass w-full ${maxWidth} max-h-[90vh] overflow-y-auto text-on-surface border border-outline rounded-lg`}
         style={{ boxShadow: 'var(--dtl-shadow-overlay)' }}
       >
-        <div className="px-5 py-4 border-b border-outline flex items-center justify-between gap-3 sticky top-0 bg-surface z-10">
+        <div className="px-5 py-4 border-b border-outline flex items-center justify-between gap-3 sticky top-0 dtl-glass z-10">
           <h2 className="text-[17px] font-semibold text-on-surface">{title}</h2>
           <button
             type="button"
@@ -158,5 +158,57 @@ export function StatusBadge({
     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[12px] font-semibold whitespace-nowrap ${styles[tone]}`}>
       {children}
     </span>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirm Delete',
+  cancelLabel = 'Cancel',
+  danger = true,
+  loading = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  loading?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal open={open} title={title} onClose={onCancel} maxWidth="max-w-md">
+      <div className="flex flex-col gap-5">
+        <p className="text-[14px] text-on-surface-variant leading-relaxed">{message}</p>
+        <div className="flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onCancel}
+            className="h-10 px-4 rounded-[10px] border border-outline-strong bg-surface text-on-surface text-[13px] font-semibold hover:bg-surface-container-high transition-colors"
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onConfirm}
+            className={`h-10 px-4 rounded-[10px] text-[13px] font-semibold transition-all ${
+              danger
+                ? 'bg-expense text-white hover:brightness-95'
+                : 'bg-primary text-on-primary hover:brightness-95'
+            }`}
+          >
+            {loading ? 'Processing...' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }

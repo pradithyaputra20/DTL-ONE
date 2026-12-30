@@ -63,13 +63,42 @@ export function formatRateDisplay(pair: string, value: number): string {
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
 }
 
+function normalizeCalcToken(token: string): string {
+  const lastComma = token.lastIndexOf(',');
+  const lastDot = token.lastIndexOf('.');
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      // Indonesian style: "5.000.000,59" or "10.000,00"
+      return `${token.slice(0, lastComma).replace(/\./g, '')}.${token.slice(lastComma + 1)}`;
+    }
+    // US style: "5,000,000.59"
+    return `${token.slice(0, lastDot).replace(/,/g, '')}.${token.slice(lastDot + 1)}`;
+  }
+  if (lastComma !== -1) {
+    const commaCount = (token.match(/,/g) || []).length;
+    if (commaCount > 1) return token.replace(/,/g, '');
+    return token.replace(',', '.');
+  }
+  if (lastDot !== -1) {
+    const dotCount = (token.match(/\./g) || []).length;
+    const afterDot = token.slice(lastDot + 1);
+    // In Indonesian format, single/multiple dots like "1.000", "10.000", "1.000.000" are thousands separators.
+    if (dotCount > 1 || afterDot.length === 3) {
+      return token.replace(/\./g, '');
+    }
+  }
+  return token;
+}
+
 export function evaluateClientCalc(raw: string): number | null {
-  const cleaned = raw
-    .replaceAll(',', '')
+  const preCleaned = raw
     .replaceAll('×', '*')
     .replaceAll('÷', '/')
     .replaceAll('−', '-')
     .replace(/\s+/g, '');
+  if (!preCleaned || !/^[0-9.,+\-*/()]+$/.test(preCleaned)) return null;
+
+  const cleaned = preCleaned.replace(/[0-9][0-9.,]*/g, (match) => normalizeCalcToken(match));
   if (!cleaned || !/^[0-9+\-*/().]+$/.test(cleaned)) return null;
 
   let pos = 0;

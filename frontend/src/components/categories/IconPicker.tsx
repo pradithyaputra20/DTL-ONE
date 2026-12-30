@@ -7,19 +7,25 @@ import { SelectedIconPreview } from '@/components/categories/SelectedIconPreview
 export function IconPicker({
   value,
   color = '#1B1E17',
+  label = 'Category Icon',
+  modalTitle = 'Choose an emoji or icon',
   onChange,
 }: {
   value: string;
   color?: string;
+  label?: string;
+  modalTitle?: string;
   onChange: (nextIcon: string) => void;
 }) {
   const [open, setOpen] = useState(false);
 
   return (
     <div>
-      <span className="block text-[12px] font-semibold text-on-surface mb-2">
-        Category Icon
-      </span>
+      {label ? (
+        <span className="block text-[12px] font-semibold text-on-surface mb-1.5">
+          {label}
+        </span>
+      ) : null}
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -27,7 +33,7 @@ export function IconPicker({
       >
         <SelectedIconPreview icon={value} color={color} />
         <span className="px-3 py-1.5 rounded-[8px] bg-surface border border-outline text-[12px] font-semibold text-on-surface shrink-0">
-          Choose icon
+          Choose emoji
         </span>
       </button>
 
@@ -35,6 +41,7 @@ export function IconPicker({
         open={open}
         selectedIcon={value}
         color={color}
+        title={modalTitle}
         onConfirm={onChange}
         onClose={() => setOpen(false)}
       />

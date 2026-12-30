@@ -1,5 +1,6 @@
 export type UserRole =
   | 'super_admin'
+  | 'admin'
   | 'user'
   | 'workspace_owner'
   | 'workspace_member'
@@ -41,8 +42,15 @@ export type PeriodGranularity = 'week' | 'month' | 'year' | 'custom';
 export interface SessionUser {
   id: number;
   name: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string | null;
+  username?: string | null;
   email: string;
+  emailVerified?: boolean;
   role: UserRole;
+  requestedRole?: string | null;
+  roleApprovalStatus?: 'approved' | 'pending' | 'rejected';
   status: 'active' | 'inactive';
   defaultCurrency: string;
   timezone: string;
@@ -85,6 +93,7 @@ export interface WalletRecord {
   folderId: number | null;
   folderName: string | null;
   name: string;
+  icon?: string | null;
   walletType: WalletType;
   currencyCode: string;
   openingBalanceMinor: number;

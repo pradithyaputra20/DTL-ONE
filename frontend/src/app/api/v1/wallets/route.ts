@@ -51,6 +51,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => null)) as {
       name?: unknown;
+      icon?: unknown;
       walletType?: unknown;
       currencyCode?: unknown;
       openingBalance?: unknown;
@@ -77,6 +78,7 @@ export async function POST(req: NextRequest) {
     const institutionName = typeof body?.institutionName === 'string' && body.institutionName.trim()
       ? body.institutionName.trim().slice(0, 80)
       : null;
+    const icon = typeof body?.icon === 'string' && body.icon.trim() ? body.icon.trim().slice(0, 64) : null;
 
     if (!name || name.length > 80) {
       return fail('Wallet name must be between 1 and 80 characters', 400);
@@ -118,16 +120,17 @@ export async function POST(req: NextRequest) {
       const res = db
         .prepare(`
           INSERT INTO wallets (
-            public_id, workspace_id, folder_id, name, wallet_type, currency_code,
+            public_id, workspace_id, folder_id, name, icon, wallet_type, currency_code,
             opening_balance_minor, current_balance_minor, include_in_total, institution_name,
             is_active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         `)
         .run(
           randomUUID(),
           auth.workspaceId,
           folderIdRaw,
           name,
+          icon,
           walletType,
           rawCurrency,
           openingMinor,

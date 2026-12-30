@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { fail, ok, requireAuth } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { todayJakartaISO } from '@/lib/finance/money';
+import { getVehicleCalendarEvents } from '@/lib/maintenance/inventory';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -109,6 +110,7 @@ export async function GET(req: NextRequest) {
 
   const monthIncomeMinor = daily.reduce((acc, d) => acc + d.incomeMinor, 0);
   const monthExpenseMinor = daily.reduce((acc, d) => acc + d.expenseMinor, 0);
+  const vehicleEvents = getVehicleCalendarEvents(db, auth.workspaceId, monthStart, monthEnd);
 
   return ok({
     month: rawMonth,
@@ -119,5 +121,6 @@ export async function GET(req: NextRequest) {
     daily,
     recurringBills,
     debtDueDates,
+    vehicleEvents,
   });
 }

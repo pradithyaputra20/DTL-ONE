@@ -10,6 +10,7 @@ import {
   StatusBadge,
 } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatMoney, formatShortDate } from '@/lib/formatters/client';
 import type {
   AssetRecord,
@@ -680,13 +681,12 @@ export function AssetsView() {
               <label htmlFor="asset-purchase" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Purchase Price ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="asset-purchase"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={aPurchase}
-                onChange={(e) => setAPurchase(e.target.value)}
+                onValueChange={(canonical) => setAPurchase(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -694,13 +694,12 @@ export function AssetsView() {
               <label htmlFor="asset-current" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Current Value ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="asset-current"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={aCurrent}
-                onChange={(e) => setACurrent(e.target.value)}
+                onValueChange={(canonical) => setACurrent(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -808,13 +807,11 @@ export function AssetsView() {
               <label htmlFor="hold-qty" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Quantity
               </label>
-              <input
+              <FormattedNumberInput
                 id="hold-qty"
-                type="number"
-                step="any"
-                min="0"
+                maxDecimals={6}
                 value={hQty}
-                onChange={(e) => setHQty(e.target.value)}
+                onValueChange={(canonical) => setHQty(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -823,13 +820,12 @@ export function AssetsView() {
               <label htmlFor="hold-avg" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Avg Price ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="hold-avg"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={hAvg}
-                onChange={(e) => setHAvg(e.target.value)}
+                onValueChange={(canonical) => setHAvg(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -838,13 +834,12 @@ export function AssetsView() {
               <label htmlFor="hold-curr" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Current Price ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="hold-curr"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={hCurr}
-                onChange={(e) => setHCurr(e.target.value)}
+                onValueChange={(canonical) => setHCurr(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />

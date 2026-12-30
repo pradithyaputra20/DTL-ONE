@@ -10,6 +10,7 @@ import {
   StatusBadge,
 } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatShortDate } from '@/lib/formatters/client';
 import type { ExchangeRateRecord, SessionUser, WorkspaceType } from '@/types/finance';
 
@@ -17,6 +18,21 @@ interface AllowedEmailRecord {
   id: number;
   email: string;
   invitationStatus: string;
+  invitedRole?: string;
+  createdAt: string;
+}
+
+interface AdminUserRecord {
+  id: number;
+  name: string;
+  username: string | null;
+  email: string;
+  phone: string | null;
+  role: string;
+  requestedRole: string | null;
+  roleApprovalStatus: string;
+  emailVerified: boolean;
+  status: string;
   createdAt: string;
 }
 
@@ -63,10 +79,13 @@ export function SettingsView() {
   const [savingRatePair, setSavingRatePair] = useState<string | null>(null);
 
   const [allowedEmails, setAllowedEmails] = useState<AllowedEmailRecord[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
   const [loadingAdmin, setLoadingAdmin] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
   const [newEmail, setNewEmail] = useState('');
+  const [newInviteRole, setNewInviteRole] = useState<'admin' | 'super_admin'>('admin');
   const [addingEmail, setAddingEmail] = useState(false);
+  const [decidingUserId, setDecidingUserId] = useState<number | null>(null);
 
   const [signingOut, setSigningOut] = useState(false);
 
@@ -90,15 +109,19 @@ export function SettingsView() {
     if (!isSuperAdmin) return;
     setLoadingAdmin(true);
     setAdminError(null);
-    const res = await apiFetch<AllowedEmailRecord[] | { emails: AllowedEmailRecord[] }>(
-      '/api/v1/admin/allowed-emails'
-    );
+    const [res, usersRes] = await Promise.all([
+      apiFetch<AllowedEmailRecord[] | { emails: AllowedEmailRecord[] }>('/api/v1/admin/allowed-emails'),
+      apiFetch<AdminUserRecord[]>('/api/v1/admin/users'),
+    ]);
     if (!res.success) {
       setAdminError(res.message || 'Could not load allowlist.');
       setLoadingAdmin(false);
       return;
     }
     setAllowedEmails(extractList<AllowedEmailRecord>(res.data, 'emails'));
+    if (usersRes.success && Array.isArray(usersRes.data)) {
+      setAdminUsers(usersRes.data);
+    }
     setLoadingAdmin(false);
   }, [isSuperAdmin]);
 
@@ -197,7 +220,7 @@ export function SettingsView() {
     setAddingEmail(true);
     const res = await apiFetch<AllowedEmailRecord>('/api/v1/admin/allowed-emails', {
       method: 'POST',
-      body: JSON.stringify({ email: cleaned }),
+      body: JSON.stringify({ email: cleaned, invitedRole: newInviteRole }),
     });
     setAddingEmail(false);
     if (!res.success) {
@@ -205,7 +228,26 @@ export function SettingsView() {
       return;
     }
     setNewEmail('');
+    setNewInviteRole('admin');
     notify(`Added ${cleaned} to allowlist.`, 'success');
+    void loadAllowedEmails();
+  };
+
+  const handleRoleDecision = async (
+    targetUserId: number,
+    decision: 'approve_super_admin' | 'reject_super_admin'
+  ) => {
+    setDecidingUserId(targetUserId);
+    const res = await apiFetch('/api/v1/admin/users', {
+      method: 'PATCH',
+      body: JSON.stringify({ userId: targetUserId, decision }),
+    });
+    setDecidingUserId(null);
+    if (!res.success) {
+      notify(res.message || 'Failed to update user role.', 'error');
+      return;
+    }
+    notify(res.message || 'User role updated.', 'success');
     void loadAllowedEmails();
   };
 
@@ -310,13 +352,11 @@ export function SettingsView() {
               <label htmlFor="set-payday" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Payday Day (1 to 28)
               </label>
-              <input
+              <FormattedNumberInput
                 id="set-payday"
-                type="number"
-                min="1"
-                max="28"
+                allowDecimal={false}
                 value={paydayDay}
-                onChange={(e) => setPaydayDay(e.target.value)}
+                onValueChange={(canonical) => setPaydayDay(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -465,15 +505,13 @@ export function SettingsView() {
                       {r.pair}
                     </td>
                     <td className="py-2.5 px-4">
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
+                      <FormattedNumberInput
+                        maxDecimals={6}
                         value={rateInputs[r.pair] ?? ''}
-                        onChange={(e) =>
-                          setRateInputs((prev) => ({ ...prev, [r.pair]: e.target.value }))
+                        onValueChange={(canonical) =>
+                          setRateInputs((prev) => ({ ...prev, [r.pair]: canonical }))
                         }
-                        aria-label={`Rate for ${r.pair}`}
+                        ariaLabel={`Rate for ${r.pair}`}
                         className="w-36 px-2.5 py-1.5 rounded-[8px] border border-outline-strong bg-surface text-[13px] text-on-surface tabular-nums"
                       />
                     </td>
@@ -499,13 +537,84 @@ export function SettingsView() {
       </section>
 
       {isSuperAdmin ? (
+        <>
+        <section className="bg-surface border border-outline rounded-2xl p-5 space-y-4">
+          <div>
+            <h2 className="text-[16px] font-semibold text-on-surface">
+              User Accounts & Role Approvals (Super Admin)
+            </h2>
+            <p className="text-[12px] text-on-surface-variant">
+              Review pending Super Admin requests and monitor verified @DTL.Id accounts.
+            </p>
+          </div>
+          {loadingAdmin ? (
+            <LoadingSkeleton rows={2} height="h-10" />
+          ) : adminUsers.length === 0 ? (
+            <EmptyState
+              icon="group"
+              title="No accounts found"
+              description="Registered user accounts will appear here."
+            />
+          ) : (
+            <ul className="divide-y divide-outline border border-outline rounded-xl">
+              {adminUsers.map((u) => (
+                <li
+                  key={u.id}
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-[13px] font-semibold text-on-surface truncate">
+                        {u.name}
+                      </p>
+                      <StatusBadge tone={u.role === 'super_admin' ? 'lime' : 'neutral'}>
+                        {u.role.replaceAll('_', ' ')}
+                      </StatusBadge>
+                      {u.roleApprovalStatus === 'pending' ? (
+                        <StatusBadge tone="warning">Pending Super Admin</StatusBadge>
+                      ) : null}
+                      {!u.emailVerified ? (
+                        <StatusBadge tone="expense">Unverified</StatusBadge>
+                      ) : null}
+                    </div>
+                    <p className="text-[12px] text-on-surface-variant truncate mt-0.5">
+                      {u.username ? `${u.username} | ` : ''}{u.email}
+                      {u.phone ? ` | ${u.phone}` : ''}
+                    </p>
+                  </div>
+                  {u.roleApprovalStatus === 'pending' ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={decidingUserId === u.id}
+                        onClick={() => void handleRoleDecision(u.id, 'approve_super_admin')}
+                        className="px-3 py-1.5 rounded-[8px] bg-primary text-on-primary text-[12px] font-semibold hover:brightness-95"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={decidingUserId === u.id}
+                        onClick={() => void handleRoleDecision(u.id, 'reject_super_admin')}
+                        className="px-3 py-1.5 rounded-[8px] border border-outline bg-surface-container text-[12px] font-medium text-expense hover:bg-expense-bg"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
         <section className="bg-surface border border-outline rounded-2xl p-5 space-y-4">
           <div>
             <h2 className="text-[16px] font-semibold text-on-surface">
               Allowed Emails Allowlist (Super Admin)
             </h2>
             <p className="text-[12px] text-on-surface-variant">
-              Only invited emails can register new accounts on this instance.
+              Pre-authorize invited email addresses and optional Super Admin privileges.
             </p>
           </div>
           <form onSubmit={addAllowedEmail} className="flex flex-col sm:flex-row gap-2">
@@ -518,6 +627,15 @@ export function SettingsView() {
               className="flex-1 px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface"
               required
             />
+            <select
+              value={newInviteRole}
+              onChange={(e) => setNewInviteRole(e.target.value as 'admin' | 'super_admin')}
+              aria-label="Invited role"
+              className="px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface"
+            >
+              <option value="admin">Admin</option>
+              <option value="super_admin">Super Admin</option>
+            </select>
             <button
               type="submit"
               disabled={addingEmail}
@@ -549,7 +667,7 @@ export function SettingsView() {
                       {item.email}
                     </p>
                     <p className="text-[11px] text-on-surface-variant">
-                      {item.invitationStatus} | Added {formatShortDate(item.createdAt)}
+                      {item.invitationStatus} | {item.invitedRole || 'admin'} | Added {formatShortDate(item.createdAt)}
                     </p>
                   </div>
                   <button
@@ -565,6 +683,7 @@ export function SettingsView() {
             </ul>
           )}
         </section>
+        </>
       ) : null}
 
       <section className="bg-surface border border-outline rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

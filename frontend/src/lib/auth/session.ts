@@ -81,7 +81,8 @@ export function verifySignedSessionToken(token: string): SignedSessionPayload | 
 export function createSession(
   userId: number,
   activeWorkspaceId?: number,
-  db?: DatabaseSync
+  db?: DatabaseSync,
+  options?: { rememberMe?: boolean }
 ): { token: string; expiresAt: string } {
   const database = db ?? getDb();
   const userRow = database
@@ -104,7 +105,8 @@ export function createSession(
   }
 
   const nowMs = Date.now();
-  const expMs = nowMs + SESSION_TTL_DAYS * 86400_000;
+  const ttlDays = options?.rememberMe ? 30 : SESSION_TTL_DAYS;
+  const expMs = nowMs + ttlDays * 86400_000;
   const expiresAt = new Date(expMs).toISOString();
   const token = buildSignedSessionToken({
     sid: randomBytes(16).toString('hex'),
@@ -131,7 +133,8 @@ export function loadUserWithWorkspaces(
   const database = db ?? getDb();
   const row = database
     .prepare(`
-      SELECT u.id, u.name, u.email, u.role, u.status,
+      SELECT u.id, u.name, u.first_name, u.last_name, u.phone, u.username,
+             u.email, u.email_verified_at, u.role, u.requested_role, u.role_approval_status, u.status,
              s.default_currency, s.timezone, s.date_format, s.theme, s.hide_balance, s.payday_day
       FROM users u
       LEFT JOIN user_settings s ON s.user_id = u.id
@@ -168,8 +171,15 @@ export function loadUserWithWorkspaces(
   return {
     id: Number(row.id),
     name: String(row.name),
+    firstName: row.first_name ? String(row.first_name) : undefined,
+    lastName: row.last_name ? String(row.last_name) : undefined,
+    phone: row.phone ? String(row.phone) : null,
+    username: row.username ? String(row.username) : null,
     email: String(row.email),
+    emailVerified: Boolean(row.email_verified_at),
     role: String(row.role) as UserRole,
+    requestedRole: row.requested_role ? String(row.requested_role) : null,
+    roleApprovalStatus: (row.role_approval_status as SessionUser['roleApprovalStatus']) ?? 'approved',
     status: String(row.status) as 'active' | 'inactive',
     defaultCurrency: String(row.default_currency ?? 'IDR'),
     timezone: String(row.timezone ?? 'Asia/Jakarta'),

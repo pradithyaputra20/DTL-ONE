@@ -10,6 +10,7 @@ import {
   StatusBadge,
 } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatMoney, formatShortDate } from '@/lib/formatters/client';
 import type { GoalRecord, WalletRecord } from '@/types/finance';
 
@@ -505,13 +506,12 @@ export function GoalsView() {
               <label htmlFor="goal-target" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Target Amount ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="goal-target"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={gTarget}
-                onChange={(e) => setGTarget(e.target.value)}
+                onValueChange={(canonical) => setGTarget(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -520,13 +520,12 @@ export function GoalsView() {
               <label htmlFor="goal-current" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Current Saved ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="goal-current"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={gCurrent}
-                onChange={(e) => setGCurrent(e.target.value)}
+                onValueChange={(canonical) => setGCurrent(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -588,13 +587,12 @@ export function GoalsView() {
               <label htmlFor="fund-amount" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Amount ({fundGoal?.currencyCode || currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="fund-amount"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={fundAmount}
-                onChange={(e) => setFundAmount(e.target.value)}
+                onValueChange={(canonical) => setFundAmount(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />

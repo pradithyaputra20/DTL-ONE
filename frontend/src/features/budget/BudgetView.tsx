@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppContext } from '@/components/layout/AppContext';
 import { IconPicker } from '@/components/categories/IconPicker';
 import { CategoryIcon } from '@/components/ui/CategoryIcon';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import {
   EmptyState,
   ErrorState,
@@ -712,15 +713,14 @@ export function BudgetView() {
               <label htmlFor="budget-limit" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Total Limit ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="budget-limit"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={bLimit}
-                onChange={(e) => setBLimit(e.target.value)}
+                onValueChange={(canonical) => setBLimit(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
-                placeholder="5000000"
+                placeholder="5.000.000,00"
                 required
               />
             </div>
@@ -756,13 +756,11 @@ export function BudgetView() {
               <label htmlFor="budget-alert" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Alert at (%)
               </label>
-              <input
+              <FormattedNumberInput
                 id="budget-alert"
-                type="number"
-                min="10"
-                max="100"
+                allowDecimal={false}
                 value={bThreshold}
-                onChange={(e) => setBThreshold(e.target.value)}
+                onValueChange={(canonical) => setBThreshold(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -783,16 +781,15 @@ export function BudgetView() {
                       <CategoryIcon icon={cat.icon} sizeClass="text-[16px]" className="shrink-0" />
                       {cat.name}
                     </label>
-                    <input
+                    <FormattedNumberInput
                       id={`bcat-${cat.id}`}
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      padDecimals={2}
+                      maxDecimals={2}
                       value={bCatLimits[cat.id] ?? ''}
-                      onChange={(e) =>
-                        setBCatLimits((prev) => ({ ...prev, [cat.id]: e.target.value }))
+                      onValueChange={(canonical) =>
+                        setBCatLimits((prev) => ({ ...prev, [cat.id]: canonical }))
                       }
-                      placeholder="0"
+                      placeholder="0,00"
                       className="w-32 px-2.5 py-1.5 rounded-[8px] border border-outline-strong bg-surface text-[13px] text-on-surface text-right tabular-nums"
                     />
                   </div>

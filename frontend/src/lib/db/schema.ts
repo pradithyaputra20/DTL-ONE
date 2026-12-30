@@ -484,5 +484,193 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_budgets_workspace ON budgets(workspace_id);
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+
+    CREATE TABLE IF NOT EXISTS maintenance_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      icon TEXT NOT NULL DEFAULT 'package',
+      color TEXT NOT NULL DEFAULT '#1B1E17',
+      description TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (workspace_id, name),
+      FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS spareparts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      public_id TEXT NOT NULL UNIQUE,
+      workspace_id INTEGER NOT NULL,
+      category_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      item_type TEXT NOT NULL DEFAULT 'solid',
+      unit TEXT NOT NULL,
+      current_stock REAL NOT NULL DEFAULT 0,
+      min_stock REAL NOT NULL DEFAULT 0,
+      description TEXT,
+      image_path TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+      FOREIGN KEY (category_id) REFERENCES maintenance_categories(id) ON DELETE RESTRICT
+    );
+
+    CREATE TABLE IF NOT EXISTS vehicles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      public_id TEXT NOT NULL UNIQUE,
+      workspace_id INTEGER NOT NULL,
+      plate_number TEXT NOT NULL,
+      name TEXT NOT NULL,
+      vehicle_type TEXT NOT NULL,
+      specification TEXT,
+      driver TEXT NOT NULL,
+      icon_type TEXT NOT NULL DEFAULT 'preset',
+      icon_value TEXT NOT NULL DEFAULT 'truck',
+      kir_due_date TEXT NOT NULL,
+      stnk_due_date TEXT NOT NULL,
+      reminder_days_json TEXT NOT NULL DEFAULT '[30,14,7,1]',
+      description TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS maintenance_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      public_id TEXT NOT NULL UNIQUE,
+      transaction_code TEXT NOT NULL,
+      workspace_id INTEGER NOT NULL,
+      user_id INTEGER,
+      type TEXT NOT NULL,
+      vehicle_id INTEGER,
+      driver_name TEXT,
+      transaction_date TEXT NOT NULL,
+      transaction_time TEXT NOT NULL,
+      description TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+      FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS maintenance_transaction_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transaction_id INTEGER NOT NULL,
+      sparepart_id INTEGER,
+      category_id INTEGER,
+      quantity REAL NOT NULL,
+      unit TEXT NOT NULL,
+      sparepart_name_snapshot TEXT NOT NULL,
+      category_name_snapshot TEXT NOT NULL,
+      FOREIGN KEY (transaction_id) REFERENCES maintenance_transactions(id) ON DELETE CASCADE,
+      FOREIGN KEY (sparepart_id) REFERENCES spareparts(id) ON DELETE SET NULL,
+      FOREIGN KEY (category_id) REFERENCES maintenance_categories(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS maintenance_attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transaction_id INTEGER NOT NULL,
+      file_name TEXT NOT NULL,
+      stored_path TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (transaction_id) REFERENCES maintenance_transactions(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mc_cat_workspace ON maintenance_categories(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_spareparts_workspace ON spareparts(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_spareparts_category ON spareparts(category_id);
+    CREATE INDEX IF NOT EXISTS idx_vehicles_workspace ON vehicles(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_mtx_workspace_date ON maintenance_transactions(workspace_id, transaction_date);
+    CREATE INDEX IF NOT EXISTS idx_mtx_vehicle ON maintenance_transactions(vehicle_id);
+    CREATE INDEX IF NOT EXISTS idx_mtx_items_tx ON maintenance_transaction_items(transaction_id);
+    CREATE INDEX IF NOT EXISTS idx_mtx_items_sparepart ON maintenance_transaction_items(sparepart_id);
   `);
+
+  const ensureColumn = (table: string, column: string, definition: string): void => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  ensureColumn('users', 'first_name', 'TEXT');
+  ensureColumn('users', 'last_name', 'TEXT');
+  ensureColumn('users', 'phone', 'TEXT');
+  ensureColumn('users', 'username', 'TEXT');
+  ensureColumn('users', 'email_verified_at', 'TEXT');
+  ensureColumn('users', 'verification_token_hash', 'TEXT');
+  ensureColumn('users', 'verification_expires_at', 'TEXT');
+  ensureColumn('users', 'reset_token_hash', 'TEXT');
+  ensureColumn('users', 'reset_expires_at', 'TEXT');
+  ensureColumn('users', 'google_id', 'TEXT');
+  ensureColumn('users', 'requested_role', 'TEXT');
+  ensureColumn('users', 'role_approval_status', "TEXT DEFAULT 'approved'");
+  ensureColumn('allowed_emails', 'invited_role', "TEXT DEFAULT 'admin'");
+  ensureColumn('wallets', 'icon', 'TEXT');
+  ensureColumn('spareparts', 'icon', 'TEXT');
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id) WHERE google_id IS NOT NULL;
+  `);
+
+  // Safe backfill for pre-existing users so upgraded DBs remain immediately usable.
+  const existingUsers = db
+    .prepare(
+      'SELECT id, name, email, first_name, last_name, username, email_verified_at, verification_token_hash, created_at FROM users'
+    )
+    .all() as Array<{
+    id: number;
+    name: string;
+    email: string;
+    first_name: string | null;
+    last_name: string | null;
+    username: string | null;
+    email_verified_at: string | null;
+    verification_token_hash: string | null;
+    created_at: string;
+  }>;
+
+  const updateBackfill = db.prepare(`
+    UPDATE users
+    SET first_name = ?,
+        last_name = ?,
+        username = ?,
+        email_verified_at = ?
+    WHERE id = ?
+  `);
+
+  const usedUsernames = new Set(
+    existingUsers.map((u) => u.username?.toLowerCase()).filter((u): u is string => Boolean(u))
+  );
+
+  for (const u of existingUsers) {
+    const needsUpdate =
+      !u.first_name ||
+      !u.username ||
+      (!u.email_verified_at && !u.verification_token_hash);
+    if (!needsUpdate) continue;
+
+    const parts = u.name.trim().split(/\s+/).filter(Boolean);
+    const firstName = u.first_name || parts[0] || 'User';
+    const lastName = u.last_name ?? (parts.length > 1 ? parts.slice(1).join(' ') : '');
+
+    let username = u.username;
+    if (!username) {
+      const localBase = (u.email.split('@')[0] || `user${u.id}`).replace(/[^a-zA-Z0-9._-]/g, '');
+      let candidate = `${localBase}@DTL.Id`;
+      if (usedUsernames.has(candidate.toLowerCase())) {
+        candidate = `${localBase}${u.id}@DTL.Id`;
+      }
+      usedUsernames.add(candidate.toLowerCase());
+      username = candidate;
+    }
+
+    const verifiedAt = u.email_verified_at ?? (u.verification_token_hash ? null : u.created_at);
+    updateBackfill.run(firstName, lastName, username, verifiedAt, u.id);
+  }
 }

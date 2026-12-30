@@ -5,26 +5,31 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/api/client';
 
 export function ForgotPasswordView() {
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
+  const [resetPreviewUrl, setResetPreviewUrl] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setConfirmation(null);
+    setResetPreviewUrl(null);
 
-    if (!email.trim()) {
-      setError('Please enter your email address.');
+    if (!identifier.trim()) {
+      setError('Please enter your email address or @DTL.Id username.');
       return;
     }
 
     setSubmitting(true);
-    const res = await apiFetch<{ requested: boolean }>('/api/v1/auth/forgot-password', {
-      method: 'POST',
-      body: JSON.stringify({ email: email.trim() }),
-    });
+    const res = await apiFetch<{ requested: boolean; resetPreviewUrl?: string }>(
+      '/api/v1/auth/forgot-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ identifier: identifier.trim() }),
+      }
+    );
     setSubmitting(false);
 
     if (!res.success) {
@@ -34,8 +39,11 @@ export function ForgotPasswordView() {
 
     setConfirmation(
       res.message ||
-        'If an account exists for that email address, password reset instructions have been queued.'
+        'If an account exists for that identifier, password reset instructions have been queued.'
     );
+    if (res.data?.resetPreviewUrl) {
+      setResetPreviewUrl(res.data.resetPreviewUrl);
+    }
   };
 
   return (
@@ -60,12 +68,12 @@ export function ForgotPasswordView() {
             Recover access to your workspace.
           </h1>
           <p className="text-[14px] leading-relaxed text-dtl-muted-nav">
-            Enter the email address associated with your DTL ONE account. For privacy, we never confirm whether an address is registered.
+            Enter the email address or @DTL.Id username associated with your DTL ONE account.
           </p>
         </div>
 
         <p className="text-[12px] text-dtl-muted-nav">
-          Private allowlist platform | Asia/Jakarta (WIB)
+          DTL ONE Platform | Asia/Jakarta (WIB)
         </p>
       </section>
 
@@ -73,10 +81,10 @@ export function ForgotPasswordView() {
         <div className="w-full max-w-md flex flex-col gap-6">
           <div className="flex flex-col gap-1.5">
             <h2 className="font-display text-[26px] font-bold tracking-tight text-on-surface">
-              Reset your password
+              Forgot password
             </h2>
             <p className="text-[14px] text-on-surface-variant">
-              We will queue reset instructions if your email is linked to an active account.
+              We will queue password reset instructions if your account is active.
             </p>
           </div>
 
@@ -92,24 +100,32 @@ export function ForgotPasswordView() {
           {confirmation ? (
             <div
               role="status"
-              className="rounded-[12px] bg-income-bg border border-income/30 px-4 py-3 text-[13px] text-on-surface"
+              className="rounded-[12px] bg-income-bg border border-income/30 px-4 py-3 text-[13px] text-on-surface flex flex-col gap-2"
             >
-              {confirmation}
+              <span>{confirmation}</span>
+              {resetPreviewUrl ? (
+                <Link
+                  href={resetPreviewUrl}
+                  className="font-semibold underline underline-offset-2 text-on-surface"
+                >
+                  Open password reset page
+                </Link>
+              ) : null}
             </div>
           ) : null}
 
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4" noValidate>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="reset-email" className="text-[13px] font-medium text-on-surface">
-                Email address
+                Email or @DTL.Id Account
               </label>
               <input
                 id="reset-email"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@example.com"
+                type="text"
+                autoComplete="username"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="name@example.com or AccountName@DTL.Id"
                 className="h-11 px-3.5 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface placeholder:text-on-surface-variant"
               />
             </div>

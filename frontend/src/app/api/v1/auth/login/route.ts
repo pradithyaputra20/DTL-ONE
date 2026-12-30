@@ -14,37 +14,58 @@ export const dynamic = 'force-dynamic';
 
 interface UserAuthRow {
   id: number;
+  email: string;
   password_hash: string;
   status: string;
+  email_verified_at: string | null;
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
-    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const password = typeof body?.password === 'string' ? body.password : '';
+    const body = (await req.json().catch(() => null)) as {
+      email?: unknown;
+      identifier?: unknown;
+      password?: unknown;
+      rememberMe?: unknown;
+    } | null;
 
-    if (!email || !password) {
-      return fail('Email and password are required', 400);
+    const rawIdentifier =
+      typeof body?.identifier === 'string'
+        ? body.identifier.trim().toLowerCase()
+        : typeof body?.email === 'string'
+          ? body.email.trim().toLowerCase()
+          : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const rememberMe = body?.rememberMe === true;
+
+    if (!rawIdentifier || !password) {
+      return fail('Email or account username and password are required', 400);
     }
 
     const db = getDb();
     const userRow = db
-      .prepare('SELECT id, password_hash, status FROM users WHERE email = ?')
-      .get(email) as UserAuthRow | undefined;
+      .prepare(
+        'SELECT id, email, password_hash, status, email_verified_at FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?'
+      )
+      .get(rawIdentifier, rawIdentifier) as UserAuthRow | undefined;
 
     if (!userRow || userRow.status !== 'active' || !verifyPassword(password, userRow.password_hash)) {
-      return fail('Invalid email or password', 401);
+      return fail('Invalid account credentials', 401);
+    }
+
+    if (!userRow.email_verified_at) {
+      return fail(
+        'Your email address has not been verified yet. Please verify your email before signing in.',
+        403,
+        { email: [userRow.email], code: ['EMAIL_NOT_VERIFIED'] }
+      );
     }
 
     const userId = Number(userRow.id);
-    db.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').run(
-      new Date().toISOString(),
-      new Date().toISOString(),
-      userId
-    );
+    const now = new Date().toISOString();
+    db.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').run(now, now, userId);
 
-    const { token, expiresAt } = createSession(userId, undefined, db);
+    const { token, expiresAt } = createSession(userId, undefined, db, { rememberMe });
     const sessionUser = loadUserWithWorkspaces(userId, null, db);
     if (!sessionUser) {
       return fail('Failed to load account profile', 500);

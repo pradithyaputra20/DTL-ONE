@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useAppContext } from '@/components/layout/AppContext';
 import { CategoryIcon } from '@/components/ui/CategoryIcon';
 import {
@@ -12,6 +13,7 @@ import {
 import { apiFetch } from '@/lib/api/client';
 import { formatMoney, formatMonthLabel, formatShortDate } from '@/lib/formatters/client';
 import type { DebtRecord, RecurringRecord, TransactionRecord } from '@/types/finance';
+import type { VehicleCalendarEvent } from '@/types/maintenance';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -45,6 +47,7 @@ interface DayBucket {
   transactions: TransactionRecord[];
   bills: RecurringRecord[];
   debts: DebtRecord[];
+  vehicleEvents: VehicleCalendarEvent[];
   isNoSpend: boolean;
 }
 
@@ -63,6 +66,8 @@ export function CalendarView() {
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [recurring, setRecurring] = useState<RecurringRecord[]>([]);
   const [debts, setDebts] = useState<DebtRecord[]>([]);
+  const [vehicleEvents, setVehicleEvents] = useState<VehicleCalendarEvent[]>([]);
+  const [showVehicleEvents, setShowVehicleEvents] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string>('');
@@ -70,12 +75,15 @@ export function CalendarView() {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [txRes, recRes, debtRes] = await Promise.all([
+    const [txRes, recRes, debtRes, calRes] = await Promise.all([
       apiFetch<TransactionRecord[] | { transactions: TransactionRecord[]; items?: TransactionRecord[] }>(
         `/api/v1/transactions?month=${encodeURIComponent(periodMonth)}&limit=500`
       ),
       apiFetch<RecurringRecord[] | { recurring: RecurringRecord[] }>('/api/v1/recurring'),
       apiFetch<DebtRecord[] | { debts: DebtRecord[] }>('/api/v1/debts'),
+      apiFetch<{ vehicleEvents?: VehicleCalendarEvent[] }>(
+        `/api/v1/calendar?month=${encodeURIComponent(periodMonth)}`
+      ),
     ]);
     if (!txRes.success) {
       setError(txRes.message || 'Failed to load calendar transactions');
@@ -94,6 +102,9 @@ export function CalendarView() {
     setTransactions(txItems);
     setRecurring(recRes.success ? extractList<RecurringRecord>(recRes.data, 'recurring') : []);
     setDebts(debtRes.success ? extractList<DebtRecord>(debtRes.data, 'debts') : []);
+    setVehicleEvents(
+      calRes.success && Array.isArray(calRes.data?.vehicleEvents) ? calRes.data.vehicleEvents : []
+    );
     setLoading(false);
   }, [periodMonth]);
 
@@ -119,6 +130,7 @@ export function CalendarView() {
         transactions: [],
         bills: [],
         debts: [],
+        vehicleEvents: [],
         isNoSpend: false,
       });
     }
@@ -146,6 +158,13 @@ export function CalendarView() {
       if (bucket) bucket.debts.push(debt);
     }
 
+    if (showVehicleEvents) {
+      for (const ve of vehicleEvents) {
+        const bucket = buckets.get(ve.date.slice(0, 10));
+        if (bucket) bucket.vehicleEvents.push(ve);
+      }
+    }
+
     let monthIncome = 0;
     let monthExpense = 0;
     let noSpendCount = 0;
@@ -169,7 +188,7 @@ export function CalendarView() {
       noSpendCount,
       buckets,
     };
-  }, [periodMonth, transactions, recurring, debts, todayIso]);
+  }, [periodMonth, transactions, recurring, debts, vehicleEvents, showVehicleEvents, todayIso]);
 
   useEffect(() => {
     if (selectedDay && calendarData.buckets.has(selectedDay)) return;
@@ -258,19 +277,35 @@ export function CalendarView() {
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             <div className="xl:col-span-8 bg-surface border border-outline rounded-2xl overflow-hidden">
-              <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-outline text-[12px] text-on-surface-variant">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-income" /> Income
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-expense" /> Expense
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-warning" /> Due bill/debt
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded bg-income-bg border border-income/30" /> No-spend day
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-outline text-[12px] text-on-surface-variant">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-income" /> Income
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-expense" /> Expense
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-warning" /> Due bill/debt
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-secondary" /> KIR / STNK
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded bg-income-bg border border-income/30" /> No-spend day
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowVehicleEvents((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                    showVehicleEvents
+                      ? 'bg-secondary text-on-secondary border-secondary'
+                      : 'bg-surface border-outline text-on-surface-variant'
+                  }`}
+                >
+                  {showVehicleEvents ? 'Vehicle Schedules: On' : 'Vehicle Schedules: Off'}
+                </button>
               </div>
 
               <div className="overflow-x-auto">
@@ -326,6 +361,12 @@ export function CalendarView() {
                                 title="Upcoming bill or debt due"
                               />
                             ) : null}
+                            {day.vehicleEvents.length > 0 ? (
+                              <span
+                                className="w-2 h-2 rounded-full bg-secondary shrink-0"
+                                title={`${day.vehicleEvents.length} vehicle KIR/STNK schedule(s)`}
+                              />
+                            ) : null}
                           </div>
 
                           <div className="space-y-0.5 w-full mt-1">
@@ -339,7 +380,21 @@ export function CalendarView() {
                                 -{formatMoney(day.expenseMinor, currency, { hidden: hideBalance, compact: true })}
                               </p>
                             ) : null}
-                            {day.expenseMinor === 0 && day.incomeMinor === 0 && day.isNoSpend ? (
+                            {day.vehicleEvents.slice(0, 1).map((ve) => (
+                              <p
+                                key={ve.id}
+                                className={`text-[10px] font-semibold truncate px-1 rounded ${
+                                  ve.status === 'expired'
+                                    ? 'bg-expense-bg text-expense'
+                                    : ve.eventType.endsWith('_due')
+                                      ? 'bg-secondary/15 text-on-surface'
+                                      : 'bg-warning-bg text-warning'
+                                }`}
+                              >
+                                {ve.eventType.startsWith('kir') ? 'KIR' : 'STNK'} {ve.plateNumber}
+                              </p>
+                            ))}
+                            {day.expenseMinor === 0 && day.incomeMinor === 0 && day.vehicleEvents.length === 0 && day.isNoSpend ? (
                               <p className="text-[10px] font-medium text-income">No spend</p>
                             ) : null}
                           </div>
@@ -422,6 +477,55 @@ export function CalendarView() {
                             {formatMoney(debt.outstandingAmountMinor, currency, { hidden: hideBalance })}
                           </span>
                         </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {activeDay.vehicleEvents.length > 0 ? (
+                    <div className="space-y-2">
+                      <p className="text-[12px] font-semibold text-on-surface flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                          local_shipping
+                        </span>
+                        Vehicle KIR & STNK Schedules
+                      </p>
+                      {activeDay.vehicleEvents.map((ve) => (
+                        <Link
+                          key={ve.id}
+                          href={`/maintenance/vehicles/${ve.vehicleId}`}
+                          className={`dtl-card-hover block p-3 rounded-xl border ${
+                            ve.status === 'expired'
+                              ? 'bg-expense-bg border-expense/30'
+                              : ve.eventType.endsWith('_due')
+                                ? 'bg-surface-container border-outline-strong'
+                                : 'bg-warning-bg border-warning/30'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-semibold text-on-surface truncate">
+                                {ve.label}
+                              </p>
+                              <p className="text-[11px] text-on-surface-variant">
+                                {ve.vehicleName} | Driver: {ve.driver}
+                              </p>
+                            </div>
+                            <StatusBadge
+                              tone={
+                                ve.status === 'expired'
+                                  ? 'expense'
+                                  : ve.eventType.endsWith('_due')
+                                    ? 'lime'
+                                    : 'warning'
+                              }
+                            >
+                              {ve.eventType.startsWith('kir') ? 'KIR' : 'STNK'}
+                            </StatusBadge>
+                          </div>
+                          <p className="mt-1.5 text-[11px] font-semibold text-on-surface underline underline-offset-2">
+                            Open vehicle detail
+                          </p>
+                        </Link>
                       ))}
                     </div>
                   ) : null}

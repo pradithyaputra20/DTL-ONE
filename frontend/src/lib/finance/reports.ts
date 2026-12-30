@@ -161,6 +161,7 @@ export function listWallets(workspaceId: number, db: DatabaseSync = getDb()): Wa
       folderId: w.folder_id ? Number(w.folder_id) : null,
       folderName: w.folder_name ? String(w.folder_name) : null,
       name: String(w.name),
+      icon: w.icon ? String(w.icon) : null,
       walletType: String(w.wallet_type) as WalletRecord['walletType'],
       currencyCode: currency,
       openingBalanceMinor: Number(w.opening_balance_minor),

@@ -10,6 +10,7 @@ import {
   StatusBadge,
 } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatMoney, formatShortDate } from '@/lib/formatters/client';
 import type { DebtRecord, WalletRecord } from '@/types/finance';
 
@@ -545,13 +546,12 @@ export function DebtsView() {
               <label htmlFor="debt-principal" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Principal ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="debt-principal"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={dPrincipal}
-                onChange={(e) => setDPrincipal(e.target.value)}
+                onValueChange={(canonical) => setDPrincipal(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -560,13 +560,10 @@ export function DebtsView() {
               <label htmlFor="debt-interest" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Interest Rate (% APR)
               </label>
-              <input
+              <FormattedNumberInput
                 id="debt-interest"
-                type="number"
-                step="0.01"
-                min="0"
                 value={dInterest}
-                onChange={(e) => setDInterest(e.target.value)}
+                onValueChange={(canonical) => setDInterest(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -669,13 +666,12 @@ export function DebtsView() {
               <label htmlFor="pay-amount" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Amount ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="pay-amount"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={pAmount}
-                onChange={(e) => setPAmount(e.target.value)}
+                onValueChange={(canonical) => setPAmount(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />

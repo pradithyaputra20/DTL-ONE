@@ -20,6 +20,13 @@ const PAGE_TITLES: Array<{ match: string; title: string }> = [
   { match: '/import-export', title: 'Import & Export' },
   { match: '/ai-assistant', title: 'AI Assistant' },
   { match: '/settings', title: 'Settings' },
+  { match: '/maintenance/stock', title: 'Sparepart Stock' },
+  { match: '/maintenance/history', title: 'Maintenance History' },
+  { match: '/maintenance/reports', title: 'Maintenance Report' },
+  { match: '/maintenance/categories', title: 'Stock & Categories' },
+  { match: '/maintenance/vehicles/', title: 'Vehicle Detail' },
+  { match: '/maintenance/vehicles', title: 'Vehicle Status & Calendar' },
+  { match: '/maintenance', title: 'Maintenance Center' },
 ];
 
 function resolvePageTitle(pathname: string): string {
@@ -258,7 +265,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
               <div
                 role="region"
                 aria-label="Notifications"
-                className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-[12px] bg-surface border border-outline overflow-hidden z-40"
+                className="dtl-glass absolute right-0 mt-2 w-80 max-w-[90vw] rounded-[12px] border border-outline overflow-hidden z-40"
                 style={{ boxShadow: 'var(--dtl-shadow-overlay)' }}
               >
                 <div className="px-4 py-3 border-b border-outline flex items-center justify-between gap-2">

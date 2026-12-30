@@ -37,19 +37,68 @@ export function seedIfEmpty(db: DatabaseSync): void {
       rateStmt.run(pair, base, quote, micros, chg, now);
     }
 
-    // 2. Users (Super Admin, Primary Demo User, Partner User for isolation tests)
+  // 2. Users (Super Admin, Primary Demo User, Partner User for isolation tests)
     const insertUser = db.prepare(`
-      INSERT INTO users (public_id, name, email, password_hash, role, status, last_login_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+      INSERT INTO users (
+        public_id, name, first_name, last_name, phone, username, email, password_hash,
+        role, requested_role, role_approval_status, email_verified_at, status,
+        last_login_at, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, 'active', ?, ?, ?)
     `);
     const adminId = Number(
-      insertUser.run(randomUUID(), 'DTL Administrator', 'admin@dtlone.app', hashPassword('DtlOne@Admin2026'), 'super_admin', now, now, now).lastInsertRowid
+      insertUser.run(
+        randomUUID(),
+        'DTL Administrator',
+        'DTL',
+        'Administrator',
+        '+628110000001',
+        'admin@DTL.Id',
+        'admin@dtlone.app',
+        hashPassword('DtlOne@Admin2026'),
+        'super_admin',
+        'super_admin',
+        now,
+        now,
+        now,
+        now
+      ).lastInsertRowid
     );
     const dithsyaId = Number(
-      insertUser.run(randomUUID(), 'Dithsya Pratama', 'dithsya@dtlone.app', hashPassword('DtlOne@Demo2026'), 'user', now, now, now).lastInsertRowid
+      insertUser.run(
+        randomUUID(),
+        'Dithsya Pratama',
+        'Dithsya',
+        'Pratama',
+        '+628120000002',
+        'dithsya@DTL.Id',
+        'dithsya@dtlone.app',
+        hashPassword('DtlOne@Demo2026'),
+        'user',
+        'admin',
+        now,
+        now,
+        now,
+        now
+      ).lastInsertRowid
     );
     const partnerId = Number(
-      insertUser.run(randomUUID(), 'Nadia Kusuma', 'partner@dtlone.app', hashPassword('DtlOne@Partner2026'), 'user', null, now, now).lastInsertRowid
+      insertUser.run(
+        randomUUID(),
+        'Nadia Kusuma',
+        'Nadia',
+        'Kusuma',
+        '+628130000003',
+        'partner@DTL.Id',
+        'partner@dtlone.app',
+        hashPassword('DtlOne@Partner2026'),
+        'user',
+        'admin',
+        now,
+        null,
+        now,
+        now
+      ).lastInsertRowid
     );
 
     // Allowed email allowlist
@@ -382,6 +431,299 @@ export function seedIfEmpty(db: DatabaseSync): void {
     notifStmt.run(dithsyaId, personalWsId, 'Upcoming bill: Electricity Postpaid', 'IDR 650,000 scheduled on Jan 02, 2027 from Mandiri.', 'bill', now);
     notifStmt.run(dithsyaId, personalWsId, 'Goal milestone reached', 'Emergency Fund crossed 65% of your IDR 36,000,000 target.', 'goal', now);
 
+    // 14. Seed Maintenance Center sample data for primary personal workspace
+    seedMaintenanceForWorkspace(db, personalWsId, dithsyaId);
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function isoDateOffset(daysOffset: number): string {
+  const dt = new Date();
+  dt.setUTCHours(12, 0, 0, 0);
+  dt.setUTCDate(dt.getUTCDate() + daysOffset);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function seedMaintenanceForWorkspace(db: DatabaseSync, workspaceId: number, userId: number | null): void {
+  const existingCat = db
+    .prepare('SELECT COUNT(*) AS cnt FROM maintenance_categories WHERE workspace_id = ?')
+    .get(workspaceId) as { cnt: number };
+  if (existingCat && Number(existingCat.cnt) > 0) return;
+
+  const now = new Date().toISOString();
+  const catStmt = db.prepare(`
+    INSERT OR IGNORE INTO maintenance_categories (workspace_id, name, icon, color, description, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const catDefs: Array<[string, string, string, string]> = [
+    ['Engine', 'cog', '#1B1E17', 'Engine blocks, bolts, belts, and mechanical assemblies'],
+    ['Lubricant', 'droplets', '#9B6E24', 'Engine oils, transmission fluids, and chassis grease'],
+    ['Tire', 'disc', '#2B3025', 'Fleet tires, inner tubes, and valve assemblies'],
+    ['Electrical', 'zap', '#855C18', 'Batteries, alternators, lamps, and wiring harnesses'],
+    ['Brake System', 'shield', '#C93B3B', 'Brake pads, linings, drums, and hydraulic components'],
+    ['Cooling System', 'thermometer', '#2E7D42', 'Radiator coolants, hoses, and thermostats'],
+    ['Filter', 'filter', '#4F5648', 'Oil filters, fuel filters, and air intake filters'],
+    ['Other', 'package', '#6B7280', 'General workshop consumables and miscellaneous items'],
+  ];
+
+  const catIds: Record<string, number> = {};
+  for (const [name, icon, color, desc] of catDefs) {
+    catStmt.run(workspaceId, name, icon, color, desc, now, now);
+    const row = db
+      .prepare('SELECT id FROM maintenance_categories WHERE workspace_id = ? AND name = ?')
+      .get(workspaceId, name) as { id: number };
+    catIds[name] = Number(row.id);
+  }
+
+  const spStmt = db.prepare(`
+    INSERT INTO spareparts (
+      public_id, workspace_id, category_id, name, item_type, unit,
+      current_stock, min_stock, description, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const spDefs: Array<[string, string, 'liquid' | 'solid' | 'other', string, number, number, string]> = [
+    ['Oli Mesin', 'Lubricant', 'liquid', 'Liter', 150, 30, 'Diesel heavy-duty engine oil 15W-40'],
+    ['Coolant', 'Cooling System', 'liquid', 'Liter', 80, 20, 'Long-life radiator coolant premix'],
+    ['Ban Truk 1000R20', 'Tire', 'solid', 'Pcs', 24, 8, 'Heavy-duty commercial radial tire'],
+    ['Filter Oli', 'Filter', 'solid', 'Pcs', 35, 10, 'Spin-on oil filter cartridge'],
+    ['Kampas Rem Depan', 'Brake System', 'solid', 'Set', 6, 8, 'Front brake pad set for fleet units'],
+    ['Aki 12V 100Ah', 'Electrical', 'solid', 'Pcs', 0, 4, 'Maintenance-free commercial battery'],
+    ['Grease Chassis', 'Lubricant', 'liquid', 'Kg', 45, 10, 'High-temperature multipurpose chassis grease'],
+    ['Baut Roda', 'Engine', 'solid', 'Pcs', 120, 25, 'Hardened steel wheel lug bolts'],
+  ];
+
+  const spIds: Record<string, { id: number; catId: number; unit: string; catName: string }> = {};
+  for (const [name, catName, itemType, unit, stock, minStock, desc] of spDefs) {
+    const id = Number(
+      spStmt.run(
+        randomUUID(),
+        workspaceId,
+        catIds[catName],
+        name,
+        itemType,
+        unit,
+        stock,
+        minStock,
+        desc,
+        now,
+        now
+      ).lastInsertRowid
+    );
+    spIds[name] = { id, catId: catIds[catName], unit, catName };
+  }
+
+  const vStmt = db.prepare(`
+    INSERT INTO vehicles (
+      public_id, workspace_id, plate_number, name, vehicle_type, specification, driver,
+      icon_type, icon_value, kir_due_date, stnk_due_date, reminder_days_json, description,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'preset', ?, ?, ?, '[30,14,7,1]', ?, ?, ?)
+  `);
+
+  const v1 = Number(
+    vStmt.run(
+      randomUUID(),
+      workspaceId,
+      'B 9241 DTL',
+      'Hino Ranger Cargo',
+      'Box Truck',
+      '6-Cylinder Diesel 7.6L | 15 Ton',
+      'Budi Santoso',
+      'truck',
+      isoDateOffset(12),
+      isoDateOffset(110),
+      'Primary Jakarta - Bandung cargo unit',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  const v2 = Number(
+    vStmt.run(
+      randomUUID(),
+      workspaceId,
+      'B 9482 DTL',
+      'Isuzu Giga Wingbox',
+      'Wingbox Truck',
+      'Diesel Turbo Intercooler 7.8L',
+      'Andi Wijaya',
+      'truck',
+      isoDateOffset(85),
+      isoDateOffset(20),
+      'Intercity distribution wingbox',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  const v3 = Number(
+    vStmt.run(
+      randomUUID(),
+      workspaceId,
+      'D 8120 DTL',
+      'Mitsubishi Colt Diesel',
+      'Light Truck',
+      '4-Cylinder 3.9L | Double Ban',
+      'Rudi Hermawan',
+      'van',
+      isoDateOffset(-4),
+      isoDateOffset(45),
+      'Requires immediate KIR renewal',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  vStmt.run(
+    randomUUID(),
+    workspaceId,
+    'L 9034 DTL',
+    'Toyota HiAce Commuter',
+    'Operational Van',
+    'Diesel 2.5L | 15 Seat',
+    'Dedi Kurniawan',
+    'car',
+    isoDateOffset(160),
+    isoDateOffset(210),
+    'Field technician support vehicle',
+    now,
+    now
+  );
+
+  const txStmt = db.prepare(`
+    INSERT INTO maintenance_transactions (
+      public_id, transaction_code, workspace_id, user_id, type, vehicle_id, driver_name,
+      transaction_date, transaction_time, description, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const itemStmt = db.prepare(`
+    INSERT INTO maintenance_transaction_items (
+      transaction_id, sparepart_id, category_id, quantity, unit, sparepart_name_snapshot, category_name_snapshot
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const dIn1 = isoDateOffset(-14);
+  const txIn1 = Number(
+    txStmt.run(
+      randomUUID(),
+      `MTX-IN-${dIn1.slice(0, 7).replace('-', '')}-001`,
+      workspaceId,
+      userId,
+      'stock_in',
+      null,
+      null,
+      dIn1,
+      '09:15',
+      'Routine monthly lubricant replenishment',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  itemStmt.run(txIn1, spIds['Oli Mesin'].id, spIds['Oli Mesin'].catId, 60, 'Liter', 'Oli Mesin', 'Lubricant');
+
+  const dIn2 = isoDateOffset(-10);
+  const txIn2 = Number(
+    txStmt.run(
+      randomUUID(),
+      `MTX-IN-${dIn2.slice(0, 7).replace('-', '')}-002`,
+      workspaceId,
+      userId,
+      'stock_in',
+      null,
+      null,
+      dIn2,
+      '14:20',
+      'Warehouse tire restock batch',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  itemStmt.run(txIn2, spIds['Ban Truk 1000R20'].id, spIds['Ban Truk 1000R20'].catId, 8, 'Pcs', 'Ban Truk 1000R20', 'Tire');
+
+  const dOut1 = isoDateOffset(-5);
+  const txOut1 = Number(
+    txStmt.run(
+      randomUUID(),
+      `MTX-OUT-${dOut1.slice(0, 7).replace('-', '')}-001`,
+      workspaceId,
+      userId,
+      'stock_out',
+      v1,
+      'Budi Santoso',
+      dOut1,
+      '10:30',
+      'Periodic 20.000 km service package',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  itemStmt.run(txOut1, spIds['Oli Mesin'].id, spIds['Oli Mesin'].catId, 10, 'Liter', 'Oli Mesin', 'Lubricant');
+  itemStmt.run(txOut1, spIds['Filter Oli'].id, spIds['Filter Oli'].catId, 2, 'Pcs', 'Filter Oli', 'Filter');
+  itemStmt.run(txOut1, spIds['Coolant'].id, spIds['Coolant'].catId, 4, 'Liter', 'Coolant', 'Cooling System');
+
+  const dOut2 = isoDateOffset(-2);
+  const txOut2 = Number(
+    txStmt.run(
+      randomUUID(),
+      `MTX-OUT-${dOut2.slice(0, 7).replace('-', '')}-002`,
+      workspaceId,
+      userId,
+      'stock_out',
+      v2,
+      'Andi Wijaya',
+      dOut2,
+      '15:45',
+      'Rear tire and brake pad replacement',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  itemStmt.run(txOut2, spIds['Ban Truk 1000R20'].id, spIds['Ban Truk 1000R20'].catId, 2, 'Pcs', 'Ban Truk 1000R20', 'Tire');
+  itemStmt.run(txOut2, spIds['Kampas Rem Depan'].id, spIds['Kampas Rem Depan'].catId, 1, 'Set', 'Kampas Rem Depan', 'Brake System');
+
+  const dOut3 = isoDateOffset(-1);
+  const txOut3 = Number(
+    txStmt.run(
+      randomUUID(),
+      `MTX-OUT-${dOut3.slice(0, 7).replace('-', '')}-003`,
+      workspaceId,
+      userId,
+      'stock_out',
+      v3,
+      'Rudi Hermawan',
+      dOut3,
+      '08:50',
+      'Pre-KIR wheel bolt tightening and grease',
+      now,
+      now
+    ).lastInsertRowid
+  );
+  itemStmt.run(txOut3, spIds['Baut Roda'].id, spIds['Baut Roda'].catId, 6, 'Pcs', 'Baut Roda', 'Engine');
+  itemStmt.run(txOut3, spIds['Grease Chassis'].id, spIds['Grease Chassis'].catId, 2, 'Kg', 'Grease Chassis', 'Lubricant');
+}
+
+export function ensureMaintenanceSeeded(db: DatabaseSync): void {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.DTL_ENABLE_LOCAL_SEED !== 'true' &&
+    process.env.ALLOW_INSECURE_COOKIE !== 'true'
+  ) {
+    return;
+  }
+  const primaryWs = db
+    .prepare('SELECT id, owner_user_id FROM workspaces ORDER BY id ASC LIMIT 1')
+    .get() as { id: number; owner_user_id: number } | undefined;
+  if (!primaryWs) return;
+  const anyCat = db
+    .prepare('SELECT COUNT(*) AS cnt FROM maintenance_categories')
+    .get() as { cnt: number };
+  if (anyCat && Number(anyCat.cnt) > 0) return;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    seedMaintenanceForWorkspace(db, Number(primaryWs.id), Number(primaryWs.owner_user_id));
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

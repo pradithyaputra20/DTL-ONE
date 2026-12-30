@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useAppContext } from '@/components/layout/AppContext';
+import { IconPicker } from '@/components/categories/IconPicker';
+import { CategoryIcon } from '@/components/ui/CategoryIcon';
 import { EmptyState, ErrorState, LoadingSkeleton, Modal, StatusBadge } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatMoney } from '@/lib/formatters/client';
 import type { WalletFolder, WalletRecord, WalletType } from '@/types/finance';
 
@@ -85,6 +88,7 @@ export function WalletsView() {
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [editingWallet, setEditingWallet] = useState<WalletRecord | null>(null);
   const [wName, setWName] = useState('');
+  const [wIcon, setWIcon] = useState('account_balance_wallet');
   const [wType, setWType] = useState<WalletType>('bank');
   const [wCurrency, setWCurrency] = useState('IDR');
   const [wOpening, setWOpening] = useState('0');
@@ -183,6 +187,7 @@ export function WalletsView() {
   const openAddWallet = () => {
     setEditingWallet(null);
     setWName('');
+    setWIcon('account_balance_wallet');
     setWType(activeTab === 'credit_cards' ? 'credit_card' : 'bank');
     setWCurrency('IDR');
     setWOpening('0');
@@ -198,6 +203,7 @@ export function WalletsView() {
   const openEditWallet = (wallet: WalletRecord) => {
     setEditingWallet(wallet);
     setWName(wallet.name);
+    setWIcon(wallet.icon || 'account_balance_wallet');
     setWType(wallet.walletType);
     setWCurrency(wallet.currencyCode);
     setWOpening(String(wallet.openingBalanceMinor / 100));
@@ -250,6 +256,7 @@ export function WalletsView() {
         method: 'PUT',
         body: JSON.stringify({
           name: wName.trim(),
+          icon: wIcon || null,
           folderId: wFolderId ? Number(wFolderId) : null,
           includeInTotal: wInclude,
           institutionName: wInstitution.trim() || null,
@@ -267,6 +274,7 @@ export function WalletsView() {
         method: 'POST',
         body: JSON.stringify({
           name: wName.trim(),
+          icon: wIcon || null,
           walletType: wType,
           currencyCode: wCurrency,
           openingBalance: Number(wOpening || 0),
@@ -502,11 +510,19 @@ export function WalletsView() {
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-[15px] font-bold text-on-surface truncate">{w.name}</p>
-                            <p className="text-[12px] text-on-surface-variant truncate">
-                              {w.institutionName || w.walletType.replaceAll('_', ' ')}
-                            </p>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-9 h-9 rounded-[10px] bg-surface-container border border-outline flex items-center justify-center text-on-surface shrink-0">
+                              <CategoryIcon
+                                icon={w.icon || (w.walletType === 'credit_card' || w.walletType === 'paylater' ? 'credit_card' : 'account_balance_wallet')}
+                                sizeClass="text-[19px]"
+                              />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-[15px] font-bold text-on-surface truncate">{w.name}</p>
+                              <p className="text-[12px] text-on-surface-variant truncate">
+                                {w.institutionName || w.walletType.replaceAll('_', ' ')}
+                              </p>
+                            </div>
                           </div>
                           <span className="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-semibold shrink-0">
                             {w.currencyCode}
@@ -753,6 +769,13 @@ export function WalletsView() {
             />
           </div>
 
+          <IconPicker
+            label="Wallet Icon"
+            modalTitle="Choose wallet emoji or icon"
+            value={wIcon}
+            onChange={setWIcon}
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="w-type" className="text-[13px] font-medium text-on-surface">
@@ -799,12 +822,13 @@ export function WalletsView() {
                 <label htmlFor="w-opening" className="text-[13px] font-medium text-on-surface">
                   Opening balance ({wCurrency})
                 </label>
-                <input
+                <FormattedNumberInput
                   id="w-opening"
-                  type="number"
-                  step="0.01"
+                  allowNegative
+                  padDecimals={2}
+                  maxDecimals={2}
                   value={wOpening}
-                  onChange={(e) => setWOpening(e.target.value)}
+                  onValueChange={(canonical) => setWOpening(canonical)}
                   className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface tabular-nums"
                 />
               </div>
@@ -850,11 +874,12 @@ export function WalletsView() {
                 <label htmlFor="w-limit" className="text-[11px] font-medium text-on-surface-variant">
                   Credit limit
                 </label>
-                <input
+                <FormattedNumberInput
                   id="w-limit"
-                  type="number"
+                  padDecimals={2}
+                  maxDecimals={2}
                   value={wCreditLimit}
-                  onChange={(e) => setWCreditLimit(e.target.value)}
+                  onValueChange={(canonical) => setWCreditLimit(canonical)}
                   className="h-9 px-2 rounded-[8px] border border-outline-strong bg-surface text-[12px] text-on-surface tabular-nums"
                 />
               </div>
@@ -862,13 +887,11 @@ export function WalletsView() {
                 <label htmlFor="w-bill" className="text-[11px] font-medium text-on-surface-variant">
                   Billing day
                 </label>
-                <input
+                <FormattedNumberInput
                   id="w-bill"
-                  type="number"
-                  min={1}
-                  max={31}
+                  allowDecimal={false}
                   value={wBillingDay}
-                  onChange={(e) => setWBillingDay(e.target.value)}
+                  onValueChange={(canonical) => setWBillingDay(canonical)}
                   className="h-9 px-2 rounded-[8px] border border-outline-strong bg-surface text-[12px] text-on-surface tabular-nums"
                 />
               </div>
@@ -876,13 +899,11 @@ export function WalletsView() {
                 <label htmlFor="w-due" className="text-[11px] font-medium text-on-surface-variant">
                   Due day
                 </label>
-                <input
+                <FormattedNumberInput
                   id="w-due"
-                  type="number"
-                  min={1}
-                  max={31}
+                  allowDecimal={false}
                   value={wDueDay}
-                  onChange={(e) => setWDueDay(e.target.value)}
+                  onValueChange={(canonical) => setWDueDay(canonical)}
                   className="h-9 px-2 rounded-[8px] border border-outline-strong bg-surface text-[12px] text-on-surface tabular-nums"
                 />
               </div>
@@ -953,14 +974,13 @@ export function WalletsView() {
               <label htmlFor="tr-amt" className="text-[13px] font-medium text-on-surface">
                 Amount ({selectedWallet?.currencyCode ?? 'IDR'})
               </label>
-              <input
+              <FormattedNumberInput
                 id="tr-amt"
-                type="number"
                 required
-                min="0.01"
-                step="0.01"
+                padDecimals={2}
+                maxDecimals={2}
                 value={trAmount}
-                onChange={(e) => setTrAmount(e.target.value)}
+                onValueChange={(canonical) => setTrAmount(canonical)}
                 className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface tabular-nums"
               />
             </div>
@@ -968,13 +988,12 @@ export function WalletsView() {
               <label htmlFor="tr-fee" className="text-[13px] font-medium text-on-surface">
                 Fee (optional)
               </label>
-              <input
+              <FormattedNumberInput
                 id="tr-fee"
-                type="number"
-                min="0"
-                step="0.01"
+                padDecimals={2}
+                maxDecimals={2}
                 value={trFee}
-                onChange={(e) => setTrFee(e.target.value)}
+                onValueChange={(canonical) => setTrFee(canonical)}
                 className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface tabular-nums"
               />
             </div>
@@ -1041,14 +1060,13 @@ export function WalletsView() {
             <label htmlFor="adj-amt" className="text-[13px] font-medium text-on-surface">
               Adjustment amount ({selectedWallet?.currencyCode ?? 'IDR'})
             </label>
-            <input
+            <FormattedNumberInput
               id="adj-amt"
-              type="number"
               required
-              min="0.01"
-              step="0.01"
+              padDecimals={2}
+              maxDecimals={2}
               value={adjAmount}
-              onChange={(e) => setAdjAmount(e.target.value)}
+              onValueChange={(canonical) => setAdjAmount(canonical)}
               className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface tabular-nums"
             />
           </div>

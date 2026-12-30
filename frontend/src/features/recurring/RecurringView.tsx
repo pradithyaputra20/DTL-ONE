@@ -10,6 +10,7 @@ import {
   StatusBadge,
 } from '@/components/ui/StateViews';
 import { apiFetch } from '@/lib/api/client';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { formatMoney, formatShortDate } from '@/lib/formatters/client';
 import type {
   CategoryRecord,
@@ -616,13 +617,12 @@ export function RecurringView() {
               <label htmlFor="rec-amount" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Amount ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="rec-amount"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={rAmount}
-                onChange={(e) => setRAmount(e.target.value)}
+                onValueChange={(canonical) => setRAmount(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -687,12 +687,11 @@ export function RecurringView() {
               <label htmlFor="rec-interval" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Interval
               </label>
-              <input
+              <FormattedNumberInput
                 id="rec-interval"
-                type="number"
-                min="1"
+                allowDecimal={false}
                 value={rInterval}
-                onChange={(e) => setRInterval(e.target.value)}
+                onValueChange={(canonical) => setRInterval(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -786,13 +785,12 @@ export function RecurringView() {
               <label htmlFor="inst-principal" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Principal ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="inst-principal"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={iPrincipal}
-                onChange={(e) => setIPrincipal(e.target.value)}
+                onValueChange={(canonical) => setIPrincipal(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -803,12 +801,11 @@ export function RecurringView() {
               <label htmlFor="inst-count" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Months
               </label>
-              <input
+              <FormattedNumberInput
                 id="inst-count"
-                type="number"
-                min="1"
+                allowDecimal={false}
                 value={iTotalCount}
-                onChange={(e) => setITotalCount(e.target.value)}
+                onValueChange={(canonical) => setITotalCount(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />
@@ -817,13 +814,12 @@ export function RecurringView() {
               <label htmlFor="inst-monthly" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Monthly ({currency})
               </label>
-              <input
+              <FormattedNumberInput
                 id="inst-monthly"
-                type="number"
-                step="0.01"
-                min="0"
+                padDecimals={2}
+                maxDecimals={2}
                 value={iMonthly}
-                onChange={(e) => setIMonthly(e.target.value)}
+                onValueChange={(canonical) => setIMonthly(canonical)}
                 placeholder="Auto"
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
@@ -832,13 +828,10 @@ export function RecurringView() {
               <label htmlFor="inst-interest" className="block text-[12px] font-semibold text-on-surface mb-1">
                 APR (%)
               </label>
-              <input
+              <FormattedNumberInput
                 id="inst-interest"
-                type="number"
-                step="0.01"
-                min="0"
                 value={iInterest}
-                onChange={(e) => setIInterest(e.target.value)}
+                onValueChange={(canonical) => setIInterest(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
               />
             </div>
@@ -861,13 +854,11 @@ export function RecurringView() {
               <label htmlFor="inst-due" className="block text-[12px] font-semibold text-on-surface mb-1">
                 Due Day (1 to 28)
               </label>
-              <input
+              <FormattedNumberInput
                 id="inst-due"
-                type="number"
-                min="1"
-                max="28"
+                allowDecimal={false}
                 value={iDueDay}
-                onChange={(e) => setIDueDay(e.target.value)}
+                onValueChange={(canonical) => setIDueDay(canonical)}
                 className="w-full px-3 py-2 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface tabular-nums"
                 required
               />

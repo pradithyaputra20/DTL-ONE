@@ -3,8 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppContext, type DrawerPrefill } from '@/components/layout/AppContext';
 import { CategoryIcon, isEmojiIcon } from '@/components/ui/CategoryIcon';
+import { FormattedNumberInput } from '@/components/ui/FormattedNumberInput';
 import { apiFetch } from '@/lib/api/client';
 import { evaluateClientCalc, formatMoney } from '@/lib/formatters/client';
+import {
+  formatCanonicalToIndonesian,
+  formatIndonesianBlur,
+  formatLiveIndonesianInput,
+  parsePastedIndonesianNumber,
+  stripRedundantTrailingZeros,
+} from '@/lib/formatters/indonesianNumber';
 import type { CategoryRecord, TransactionRecord, WalletRecord } from '@/types/finance';
 
 type DrawerMode = 'out' | 'in' | 'transfer' | 'adjustment';
@@ -16,7 +24,7 @@ const MODE_TABS: Array<{ id: DrawerMode; label: string; icon: string }> = [
   { id: 'adjustment', label: 'Adjust', icon: 'tune' },
 ];
 
-const CALC_KEYS = ['(', ')', '÷', 'C', '7', '8', '9', '×', '4', '5', '6', '-', '1', '2', '3', '+', '0', '.', '000', '='];
+const CALC_KEYS = ['(', ')', '÷', 'C', '7', '8', '9', '×', '4', '5', '6', '-', '1', '2', '3', '+', '0', ',', '000', '='];
 
 function nowJakartaDateTimeLocal(): string {
   try {
@@ -214,11 +222,26 @@ export function TransactionDrawer({
     if (key === '=') {
       const evaluated = evaluateClientCalc(amountInput);
       if (evaluated !== null) {
-        setAmountInput(String(evaluated));
+        setAmountInput(
+          formatCanonicalToIndonesian(evaluated, {
+            allowDecimal: true,
+            allowNegative: false,
+            maxDecimals: 2,
+            padDecimals: 2,
+          })
+        );
       }
       return;
     }
-    setAmountInput((prev) => `${prev}${key}`);
+    setAmountInput((prev) => {
+      const next = `${prev}${key}`;
+      if (/[+\-*/×÷()]/.test(next)) return next;
+      return formatLiveIndonesianInput(next, next.length, {
+        allowDecimal: true,
+        allowNegative: false,
+        maxDecimals: 2,
+      }).formatted;
+    });
   };
 
   const handleSave = async (addAnother: boolean) => {
@@ -467,8 +490,83 @@ export function TransactionDrawer({
               type="text"
               inputMode="decimal"
               value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              placeholder="0"
+              onFocus={() => {
+                if (amountInput && !/[+\-*/×÷()]/.test(amountInput) && amountInput.includes(',')) {
+                  setAmountInput(stripRedundantTrailingZeros(amountInput));
+                }
+              }}
+              onBlur={() => {
+                if (!amountInput.trim() || /[+\-*/×÷()]/.test(amountInput)) return;
+                const blurred = formatIndonesianBlur(amountInput, {
+                  allowDecimal: true,
+                  allowNegative: false,
+                  maxDecimals: 2,
+                  padDecimals: 2,
+                });
+                if (blurred.formatted) setAmountInput(blurred.formatted);
+              }}
+              onKeyDown={(e) => {
+                if (/[+\-*/×÷()]/.test(amountInput)) return;
+                const el = e.currentTarget;
+                if (e.key === 'Backspace' && el.selectionStart !== null && el.selectionStart === el.selectionEnd) {
+                  const pos = el.selectionStart;
+                  if (pos >= 2 && el.value[pos - 1] === '.') {
+                    e.preventDefault();
+                    const nextRaw = `${el.value.slice(0, pos - 2)}${el.value.slice(pos)}`;
+                    const res = formatLiveIndonesianInput(nextRaw, pos - 2, {
+                      allowDecimal: true,
+                      allowNegative: false,
+                      maxDecimals: 2,
+                    });
+                    setAmountInput(res.formatted);
+                    requestAnimationFrame(() => {
+                      try {
+                        el.setSelectionRange(res.nextCursor, res.nextCursor);
+                      } catch {
+                        // ignore selection errors
+                      }
+                    });
+                  }
+                }
+              }}
+              onPaste={(e) => {
+                const pasted = e.clipboardData.getData('text');
+                if (!pasted || /[+\-*/×÷()]/.test(pasted)) return;
+                e.preventDefault();
+                const parsed = parsePastedIndonesianNumber(pasted, {
+                  allowDecimal: true,
+                  allowNegative: false,
+                  maxDecimals: 2,
+                });
+                setAmountInput(parsed.formatted);
+              }}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (!raw.trim()) {
+                  setAmountInput('');
+                  return;
+                }
+                if (/[+\-*/×÷()]/.test(raw)) {
+                  setAmountInput(raw);
+                  return;
+                }
+                const el = e.currentTarget;
+                const cursor = el.selectionStart ?? raw.length;
+                const res = formatLiveIndonesianInput(raw, cursor, {
+                  allowDecimal: true,
+                  allowNegative: false,
+                  maxDecimals: 2,
+                });
+                setAmountInput(res.formatted);
+                requestAnimationFrame(() => {
+                  try {
+                    el.setSelectionRange(res.nextCursor, res.nextCursor);
+                  } catch {
+                    // ignore selection errors
+                  }
+                });
+              }}
+              placeholder="0,00"
               className="w-full h-14 px-3 rounded-[10px] bg-surface border border-outline-strong text-center font-display text-[28px] font-bold tracking-tight text-on-surface tabular-nums placeholder:text-on-surface-variant/50"
             />
             {previewAmount !== null && /[+\-*/×÷()]/.test(amountInput) ? (
@@ -564,13 +662,13 @@ export function TransactionDrawer({
                     <label htmlFor="tx-fee" className="text-[13px] font-medium text-on-surface">
                       Transfer fee (optional)
                     </label>
-                    <input
+                    <FormattedNumberInput
                       id="tx-fee"
-                      type="text"
-                      inputMode="decimal"
+                      padDecimals={2}
+                      maxDecimals={2}
                       value={transferFee}
-                      onChange={(e) => setTransferFee(e.target.value)}
-                      placeholder="0"
+                      onValueChange={(canonical) => setTransferFee(canonical)}
+                      placeholder="0,00"
                       className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface tabular-nums"
                     />
                   </div>
