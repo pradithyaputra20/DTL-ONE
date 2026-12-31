@@ -1,8 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/api/client';
 import {
   buildFullUsername,
@@ -35,20 +34,29 @@ function GoogleIcon() {
 }
 
 export function AuthView({ mode }: { mode: 'login' | 'register' }) {
-  const router = useRouter();
   const isLogin = mode === 'login';
 
   // Login fields
   const [identifier, setIdentifier] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
 
-  // Signup fields
+  // Signup fields (Step 1)
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [accountName, setAccountName] = useState('');
   const [selectedRole, setSelectedRole] = useState<'admin' | 'super_admin'>('admin');
+
+  // Signup 6-digit OTP verification (Step 2)
+  const [signupStep, setSignupStep] = useState<'form' | 'otp'>('form');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [pendingUsername, setPendingUsername] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resending, setResending] = useState(false);
+  const [devOtpCode, setDevOtpCode] = useState<string | null>(null);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   // Shared fields
   const [password, setPassword] = useState('');
@@ -74,8 +82,17 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
     }
   }, []);
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
+
   const usernamePreview = buildFullUsername(accountName);
   const pwChecks = checkPasswordStrength(password);
+  const otpValue = otpDigits.join('');
 
   const handleLogin = async () => {
     if (!identifier.trim() || !password) {
@@ -106,7 +123,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
     window.location.assign('/');
   };
 
-  const handleRegister = async () => {
+  const handleSendOtp = async () => {
     const localErrors: Record<string, string[]> = {};
     if (firstName.trim().length < 2) {
       localErrors.firstName = ['First name must be at least 2 characters.'];
@@ -132,11 +149,11 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
 
     setSubmitting(true);
     const res = await apiFetch<{
+      pending: boolean;
       email: string;
       username: string;
-      role: string;
-      roleApprovalStatus: string;
-      verificationPreviewUrl?: string;
+      resendCooldownSeconds?: number;
+      devOtpCode?: string;
     }>('/api/v1/auth/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -152,23 +169,121 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
     setSubmitting(false);
 
     if (!res.success || !res.data) {
-      setError(res.message || 'Registration failed.');
+      setError(res.message || 'Could not send verification code.');
       if (res.errors) setFieldErrors(res.errors);
       return;
     }
 
-    const q = new URLSearchParams({
-      status: 'sent',
-      email: res.data.email,
+    setPendingEmail(res.data.email);
+    setPendingUsername(res.data.username);
+    setOtpDigits(['', '', '', '', '', '']);
+    setResendCooldown(res.data.resendCooldownSeconds ?? 60);
+    setDevOtpCode(res.data.devOtpCode ?? null);
+    setNotice(res.message || `We sent a 6-digit verification code to ${res.data.email}.`);
+    setSignupStep('otp');
+    window.setTimeout(() => otpRefs.current[0]?.focus(), 50);
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!/^\d{6}$/.test(otpValue)) {
+      setFieldErrors({ otp: ['Enter all 6 numeric digits from your email.'] });
+      setError('Please enter the complete 6-digit verification code.');
+      return;
+    }
+
+    setSubmitting(true);
+    const res = await apiFetch<{
+      user: { id: number };
+      role: string;
+      roleApprovalStatus: string;
+    }>('/api/v1/auth/register/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: pendingEmail,
+        otp: otpValue,
+      }),
     });
-    if (res.data.roleApprovalStatus === 'pending') {
-      q.set('approval', 'pending');
+    setSubmitting(false);
+
+    if (!res.success) {
+      setError(res.message || 'Verification failed. Please check your 6-digit code.');
+      if (res.errors) setFieldErrors(res.errors);
+      return;
     }
-    if (res.data.verificationPreviewUrl) {
-      const token = new URL(res.data.verificationPreviewUrl, window.location.origin).searchParams.get('token');
-      if (token) q.set('previewToken', token);
+
+    // Account is now created and session cookie is set — enter dashboard immediately.
+    window.location.assign('/');
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || resending || !pendingEmail) return;
+    setError(null);
+    setNotice(null);
+    setFieldErrors({});
+    setResending(true);
+
+    const res = await apiFetch<{
+      resendCooldownSeconds?: number;
+      devOtpCode?: string;
+    }>('/api/v1/auth/register/resend-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email: pendingEmail }),
+    });
+    setResending(false);
+
+    if (!res.success) {
+      setError(res.message || 'Failed to resend verification code.');
+      return;
     }
-    router.push(`/verify-email?${q.toString()}`);
+
+    setOtpDigits(['', '', '', '', '', '']);
+    setResendCooldown(res.data?.resendCooldownSeconds ?? 60);
+    setDevOtpCode(res.data?.devOtpCode ?? null);
+    setNotice(res.message || 'A fresh 6-digit code has been sent.');
+    window.setTimeout(() => otpRefs.current[0]?.focus(), 50);
+  };
+
+  const handleOtpChange = (index: number, raw: string) => {
+    const cleaned = raw.replace(/\D/g, '');
+    if (cleaned.length > 1) {
+      const next = [...otpDigits];
+      for (let i = 0; i < 6; i++) {
+        next[i] = cleaned[i] ?? '';
+      }
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, cleaned.length - 1);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...otpDigits];
+    next[index] = cleaned.slice(-1);
+    setOtpDigits(next);
+    if (cleaned && index < 5) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ['', '', '', '', '', ''];
+    for (let i = 0; i < pasted.length; i++) {
+      next[i] = pasted[i];
+    }
+    setOtpDigits(next);
+    const focusIdx = Math.min(5, pasted.length - 1);
+    otpRefs.current[focusIdx]?.focus();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -179,8 +294,10 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
     setFieldErrors({});
     if (isLogin) {
       await handleLogin();
+    } else if (signupStep === 'form') {
+      await handleSendOtp();
     } else {
-      await handleRegister();
+      await handleVerifyOtp();
     }
   };
 
@@ -232,15 +349,21 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
       </section>
 
       <section className="lg:col-span-7 flex items-center justify-center p-6 sm:p-10 bg-surface overflow-y-auto">
-        <div className={`w-full ${isLogin ? 'max-w-md' : 'max-w-xl'} flex flex-col gap-5`}>
+        <div className={`w-full ${isLogin || signupStep === 'otp' ? 'max-w-md' : 'max-w-xl'} flex flex-col gap-5`}>
           <div className="flex flex-col gap-1.5">
             <h2 className="font-display text-[26px] font-bold tracking-tight text-on-surface">
-              {isLogin ? 'Sign in to DTL ONE' : 'Create your DTL ONE account'}
+              {isLogin
+                ? 'Sign in to DTL ONE'
+                : signupStep === 'otp'
+                  ? 'Verify your email'
+                  : 'Create your DTL ONE account'}
             </h2>
             <p className="text-[14px] text-on-surface-variant">
               {isLogin
                 ? 'Enter your email or @DTL.Id username to access your workspaces.'
-                : 'Complete the details below to register a new account and verify your email.'}
+                : signupStep === 'otp'
+                  ? `Enter the 6-digit verification code sent to ${pendingEmail}. Your account is created only after verification.`
+                  : 'Complete the details below. We will send a 6-digit numeric code to verify your email before creating your account.'}
             </p>
           </div>
 
@@ -253,6 +376,25 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
                 info
               </span>
               <span>{notice}</span>
+            </div>
+          ) : null}
+
+          {devOtpCode && signupStep === 'otp' ? (
+            <div
+              role="status"
+              className="rounded-[12px] bg-surface-container border border-outline-strong px-4 py-3 flex items-center justify-between gap-3 text-[13px] text-on-surface"
+            >
+              <div>
+                <p className="font-semibold text-[12px] uppercase tracking-wider text-on-surface-variant">
+                  Local Dev Verification Code
+                </p>
+                <p className="text-[12px] text-on-surface-variant mt-0.5">
+                  No email server configured locally. Code:
+                </p>
+              </div>
+              <span className="font-mono text-[22px] font-bold tracking-[0.2em] text-on-surface bg-surface px-3 py-1 rounded-[8px] border border-outline">
+                {devOtpCode}
+              </span>
             </div>
           ) : null}
 
@@ -280,22 +422,89 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
 
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4" noValidate>
             {isLogin ? (
-              <>
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="auth-identifier" className="text-[13px] font-medium text-on-surface">
-                    Email or @DTL.Id Account
-                  </label>
-                  <input
-                    id="auth-identifier"
-                    type="text"
-                    autoComplete="username"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="name@example.com or AccountName@DTL.Id"
-                    className="h-11 px-3.5 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface placeholder:text-on-surface-variant"
-                  />
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="auth-identifier" className="text-[13px] font-medium text-on-surface">
+                  Email or @DTL.Id Account
+                </label>
+                <input
+                  id="auth-identifier"
+                  type="text"
+                  autoComplete="username"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="name@example.com or AccountName@DTL.Id"
+                  className="h-11 px-3.5 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface placeholder:text-on-surface-variant"
+                />
+              </div>
+            ) : signupStep === 'otp' ? (
+              <div className="flex flex-col gap-4">
+                <div className="rounded-[12px] bg-surface-container border border-outline p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[12px] text-on-surface-variant">Account to create</p>
+                    <p className="text-[14px] font-semibold text-on-surface font-mono truncate">
+                      {pendingUsername}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSignupStep('form');
+                      setError(null);
+                      setNotice(null);
+                      setDevOtpCode(null);
+                      setFieldErrors({});
+                    }}
+                    className="text-[12px] font-semibold text-on-surface-variant hover:text-on-surface underline underline-offset-2 shrink-0"
+                  >
+                    Edit details
+                  </button>
                 </div>
-              </>
+
+                <div className="flex flex-col gap-2">
+                  <label className="text-[13px] font-medium text-on-surface">
+                    6-Digit Verification Code
+                  </label>
+                  <div className="grid grid-cols-6 gap-2 sm:gap-3" role="group" aria-label="6-digit OTP code">
+                    {otpDigits.map((digit, idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          otpRefs.current[idx] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                        maxLength={6}
+                        aria-label={`Verification digit ${idx + 1}`}
+                        value={digit}
+                        onChange={(e) => handleOtpChange(idx, e.target.value)}
+                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                        onPaste={handleOtpPaste}
+                        className="h-14 w-full text-center font-mono text-[24px] font-bold rounded-[12px] border border-outline-strong bg-surface text-on-surface focus:outline-none focus:ring-2 focus:ring-[var(--dtl-focus-ring)]"
+                      />
+                    ))}
+                  </div>
+                  {fieldErrors.otp?.[0] ? (
+                    <p className="text-[12px] text-expense">{fieldErrors.otp[0]}</p>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[13px]">
+                  <span className="text-on-surface-variant">Didn&apos;t receive the code?</span>
+                  <button
+                    type="button"
+                    disabled={resendCooldown > 0 || resending}
+                    onClick={() => void handleResendOtp()}
+                    className="font-semibold text-on-surface underline underline-offset-2 disabled:opacity-50 disabled:no-underline"
+                  >
+                    {resending
+                      ? 'Sending...'
+                      : resendCooldown > 0
+                        ? `Resend in ${resendCooldown}s`
+                        : 'Resend code'}
+                  </button>
+                </div>
+              </div>
             ) : (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -410,60 +619,62 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
               </>
             )}
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="auth-password" className="text-[13px] font-medium text-on-surface">
-                  Password
-                </label>
-                {isLogin ? (
-                  <Link
-                    href="/forgot-password"
-                    className="text-[12px] font-medium text-on-surface-variant hover:text-on-surface underline underline-offset-2"
+            {isLogin || signupStep === 'form' ? (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="auth-password" className="text-[13px] font-medium text-on-surface">
+                    Password
+                  </label>
+                  {isLogin ? (
+                    <Link
+                      href="/forgot-password"
+                      className="text-[12px] font-medium text-on-surface-variant hover:text-on-surface underline underline-offset-2"
+                    >
+                      Forgot password?
+                    </Link>
+                  ) : null}
+                </div>
+                <div className="relative flex items-center">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={isLogin ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={isLogin ? 'Enter your password' : 'Create a strong password'}
+                    className="w-full h-11 pl-3.5 pr-11 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface placeholder:text-on-surface-variant"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
                   >
-                    Forgot password?
-                  </Link>
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                      {showPassword ? 'visibility_off' : 'visibility'}
+                    </span>
+                  </button>
+                </div>
+                {!isLogin ? (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 text-[12px]">
+                    <span className={pwChecks.minLength ? 'text-income font-medium' : 'text-on-surface-variant'}>
+                      {pwChecks.minLength ? '✓' : '•'} Min 8 characters
+                    </span>
+                    <span className={pwChecks.hasUppercase ? 'text-income font-medium' : 'text-on-surface-variant'}>
+                      {pwChecks.hasUppercase ? '✓' : '•'} 1 uppercase letter
+                    </span>
+                    <span className={pwChecks.hasNumber ? 'text-income font-medium' : 'text-on-surface-variant'}>
+                      {pwChecks.hasNumber ? '✓' : '•'} 1 number
+                    </span>
+                  </div>
+                ) : null}
+                {fieldErrors.password?.[0] ? (
+                  <p className="text-[12px] text-expense">{fieldErrors.password[0]}</p>
                 ) : null}
               </div>
-              <div className="relative flex items-center">
-                <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={isLogin ? 'current-password' : 'new-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={isLogin ? 'Enter your password' : 'Create a strong password'}
-                  className="w-full h-11 pl-3.5 pr-11 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface placeholder:text-on-surface-variant"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2 w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    {showPassword ? 'visibility_off' : 'visibility'}
-                  </span>
-                </button>
-              </div>
-              {!isLogin ? (
-                <div className="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 text-[12px]">
-                  <span className={pwChecks.minLength ? 'text-income font-medium' : 'text-on-surface-variant'}>
-                    {pwChecks.minLength ? '✓' : '•'} Min 8 characters
-                  </span>
-                  <span className={pwChecks.hasUppercase ? 'text-income font-medium' : 'text-on-surface-variant'}>
-                    {pwChecks.hasUppercase ? '✓' : '•'} 1 uppercase letter
-                  </span>
-                  <span className={pwChecks.hasNumber ? 'text-income font-medium' : 'text-on-surface-variant'}>
-                    {pwChecks.hasNumber ? '✓' : '•'} 1 number
-                  </span>
-                </div>
-              ) : null}
-              {fieldErrors.password?.[0] ? (
-                <p className="text-[12px] text-expense">{fieldErrors.password[0]}</p>
-              ) : null}
-            </div>
+            ) : null}
 
-            {!isLogin ? (
+            {!isLogin && signupStep === 'form' ? (
               <div className="flex flex-col gap-2">
                 <span className="text-[13px] font-medium text-on-surface">Role Selection</span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="Account role">
@@ -533,7 +744,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
                   </p>
                 ) : null}
               </div>
-            ) : (
+            ) : isLogin ? (
               <label className="inline-flex items-center gap-2 text-[13px] text-on-surface-variant select-none">
                 <input
                   type="checkbox"
@@ -543,21 +754,25 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
                 />
                 <span>Remember me for 30 days</span>
               </label>
-            )}
+            ) : null}
 
             <button
               type="submit"
               disabled={submitting}
-              className="h-11 mt-1 rounded-[10px] bg-primary text-on-primary text-[14px] font-semibold hover:brightness-95 transition-all inline-flex items-center justify-center gap-2"
+              className="h-11 mt-1 rounded-[10px] bg-primary text-on-primary text-[14px] font-semibold hover:brightness-95 transition-all inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
               <span>
                 {submitting
                   ? isLogin
                     ? 'Signing in...'
-                    : 'Creating account...'
+                    : signupStep === 'form'
+                      ? 'Sending verification code...'
+                      : 'Verifying & creating account...'
                   : isLogin
                     ? 'Login'
-                    : 'Create Account'}
+                    : signupStep === 'form'
+                      ? 'Send 6-Digit Verification Code'
+                      : 'Verify & Create Account'}
               </span>
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 arrow_forward
@@ -565,21 +780,25 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
             </button>
           </form>
 
-          <div className="flex items-center gap-3">
-            <div className="h-px flex-1 bg-outline" />
-            <span className="text-[11px] uppercase tracking-wider text-on-surface-variant font-medium">
-              or
-            </span>
-            <div className="h-px flex-1 bg-outline" />
-          </div>
+          {isLogin || signupStep === 'form' ? (
+            <>
+              <div className="flex items-center gap-3">
+                <div className="h-px flex-1 bg-outline" />
+                <span className="text-[11px] uppercase tracking-wider text-on-surface-variant font-medium">
+                  or
+                </span>
+                <div className="h-px flex-1 bg-outline" />
+              </div>
 
-          <a
-            href={`/api/v1/auth/google?mode=${isLogin ? 'login' : 'register'}`}
-            className="h-11 rounded-[10px] border border-outline-strong bg-surface text-on-surface text-[14px] font-medium hover:bg-surface-container transition-colors inline-flex items-center justify-center gap-2.5"
-          >
-            <GoogleIcon />
-            <span>{isLogin ? 'Login with Google' : 'Sign up with Google'}</span>
-          </a>
+              <a
+                href={`/api/v1/auth/google?mode=${isLogin ? 'login' : 'register'}`}
+                className="h-11 rounded-[10px] border border-outline-strong bg-surface text-on-surface text-[14px] font-medium hover:bg-surface-container transition-colors inline-flex items-center justify-center gap-2.5"
+              >
+                <GoogleIcon />
+                <span>{isLogin ? 'Login with Google' : 'Sign up with Google'}</span>
+              </a>
+            </>
+          ) : null}
 
           <p className="text-[13px] text-on-surface-variant text-center">
             {isLogin ? (

@@ -7,11 +7,11 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const search = req.nextUrl.searchParams.get('search')?.trim().toLowerCase() ?? '';
-  const db = getDb();
+  const db = await getDb();
 
   const params: Array<string | number> = [auth.workspaceId];
   let where = 'c.workspace_id = ?';
@@ -20,8 +20,7 @@ export async function GET(req: NextRequest) {
     params.push(`%${search}%`, `%${search}%`);
   }
 
-  const rows = db
-    .prepare(`
+  const rows = await db.all(`
       SELECT c.*,
              COUNT(s.id) AS sparepart_count,
              COALESCE(SUM(s.current_stock), 0) AS total_quantity
@@ -30,14 +29,13 @@ export async function GET(req: NextRequest) {
       WHERE ${where}
       GROUP BY c.id
       ORDER BY c.name ASC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `, ...params) as Array<Record<string, unknown>>;
 
   return ok(rows.map(mapCategoryRow));
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -56,22 +54,16 @@ export async function POST(req: NextRequest) {
     return fail('Category name must be between 2 and 80 characters.', 400);
   }
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
 
   try {
-    const res = db
-      .prepare(`
+    const res = await db.run(`
         INSERT INTO maintenance_categories (workspace_id, name, icon, color, description, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(auth.workspaceId, name, icon, color, description || null, now, now);
+      `, auth.workspaceId, name, icon, color, description || null, now, now);
 
-    const created = db
-      .prepare(
-        'SELECT c.*, 0 AS sparepart_count, 0 AS total_quantity FROM maintenance_categories c WHERE c.id = ?'
-      )
-      .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+    const created = await db.get('SELECT c.*, 0 AS sparepart_count, 0 AS total_quantity FROM maintenance_categories c WHERE c.id = ?', Number(res.lastInsertRowid)) as Record<string, unknown>;
 
     return ok(mapCategoryRow(created), 'Category created', 201);
   } catch {

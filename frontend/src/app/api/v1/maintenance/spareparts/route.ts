@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const search = req.nextUrl.searchParams.get('search')?.trim().toLowerCase() ?? '';
@@ -48,25 +48,19 @@ export async function GET(req: NextRequest) {
   };
   const orderCol = orderMap[sortBy] ?? 's.name';
 
-  const db = getDb();
+  const db = await getDb();
   const whereSql = where.join(' AND ');
-  const countRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM spareparts s JOIN maintenance_categories c ON c.id = s.category_id WHERE ${whereSql}`
-    )
-    .get(...params) as { cnt: number };
+  const countRow = await db.get(`SELECT COUNT(*) AS cnt FROM spareparts s JOIN maintenance_categories c ON c.id = s.category_id WHERE ${whereSql}`, ...params) as { cnt: number };
 
   const offset = (page - 1) * limit;
-  const rows = db
-    .prepare(`
+  const rows = await db.all(`
       SELECT s.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
       FROM spareparts s
       JOIN maintenance_categories c ON c.id = s.category_id
       WHERE ${whereSql}
       ORDER BY ${orderCol} ${sortDir}, s.id ASC
       LIMIT ? OFFSET ?
-    `)
-    .all(...params, limit, offset) as Array<Record<string, unknown>>;
+    `, ...params, limit, offset) as Array<Record<string, unknown>>;
 
   return ok({
     items: rows.map(mapSparepartRow),
@@ -77,7 +71,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -114,24 +108,19 @@ export async function POST(req: NextRequest) {
     return fail('Stock values must be valid numbers.', 400);
   }
 
-  const db = getDb();
-  const cat = db
-    .prepare('SELECT id FROM maintenance_categories WHERE id = ? AND workspace_id = ?')
-    .get(categoryId, auth.workspaceId);
+  const db = await getDb();
+  const cat = await db.get('SELECT id FROM maintenance_categories WHERE id = ? AND workspace_id = ?', categoryId, auth.workspaceId);
   if (!cat) {
     return fail('Selected category does not exist in this workspace.', 404);
   }
 
   const now = new Date().toISOString();
-  const res = db
-    .prepare(`
+  const res = await db.run(`
       INSERT INTO spareparts (
         public_id, workspace_id, category_id, name, icon, item_type, unit,
         current_stock, min_stock, description, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      randomUUID(),
+    `, randomUUID(),
       auth.workspaceId,
       categoryId,
       name,
@@ -142,17 +131,14 @@ export async function POST(req: NextRequest) {
       minStock,
       description,
       now,
-      now
-    );
+      now);
 
-  const created = db
-    .prepare(`
+  const created = await db.get(`
       SELECT s.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
       FROM spareparts s
       JOIN maintenance_categories c ON c.id = s.category_id
       WHERE s.id = ?
-    `)
-    .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+    `, Number(res.lastInsertRowid)) as Record<string, unknown>;
 
   return ok(mapSparepartRow(created), 'Sparepart added', 201);
 }

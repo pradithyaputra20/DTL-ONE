@@ -36,11 +36,9 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const db = getDb();
+    const db = await getDb();
     const tokenHash = hashActionToken(token);
-    const user = db
-      .prepare('SELECT id, reset_expires_at FROM users WHERE reset_token_hash = ?')
-      .get(tokenHash) as { id: number; reset_expires_at: string | null } | undefined;
+    const user = await db.get('SELECT id, reset_expires_at FROM users WHERE reset_token_hash = ?', tokenHash) as { id: number; reset_expires_at: string | null } | undefined;
 
     if (!user) {
       return fail('This password reset link is invalid or has already been used.', 400);
@@ -50,16 +48,16 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date().toISOString();
-    db.prepare(`
+    await db.run(`
       UPDATE users
       SET password_hash = ?,
           reset_token_hash = NULL,
           reset_expires_at = NULL,
           updated_at = ?
       WHERE id = ?
-    `).run(hashPassword(password), now, user.id);
+    `, hashPassword(password), now, user.id);
 
-    destroyAllUserSessions(Number(user.id), db);
+    await destroyAllUserSessions(Number(user.id), db);
 
     return ok({ reset: true }, 'Password updated successfully. Please sign in with your new password.');
   } catch (err) {

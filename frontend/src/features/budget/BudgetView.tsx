@@ -316,6 +316,18 @@ export function BudgetView() {
       setCatFormError(res.message || 'Could not save category.');
       return;
     }
+    const savedCat = res.data;
+    if (savedCat && savedCat.id) {
+      setCategories((prev) => {
+        const idx = prev.findIndex((c) => c.id === savedCat.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = savedCat;
+          return next;
+        }
+        return [...prev, savedCat];
+      });
+    }
     setCatModalOpen(false);
     notify(editingCat ? 'Category updated.' : 'Category created.', 'success');
     bumpDataVersion();
@@ -339,6 +351,7 @@ export function BudgetView() {
       notify(res.message || 'Failed to delete category.', 'error');
       return;
     }
+    setCategories((prev) => prev.filter((c) => c.id !== cat.id));
     notify('Category deleted.', 'success');
     bumpDataVersion();
   };

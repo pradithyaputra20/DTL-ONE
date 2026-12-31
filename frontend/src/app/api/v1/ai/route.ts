@@ -145,19 +145,17 @@ function tryParseTransactionDraft(
 }
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all(`
       SELECT id, role, content, draft_json, created_at
       FROM ai_messages
       WHERE user_id = ? AND workspace_id = ?
       ORDER BY id ASC
       LIMIT 100
-    `)
-    .all(auth.user.id, auth.workspaceId) as Array<Record<string, unknown>>;
+    `, auth.user.id, auth.workspaceId) as Array<Record<string, unknown>>;
 
   const messages = rows.map((r) => {
     let draftJson: TransactionDraft | null = null;
@@ -181,7 +179,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as { prompt?: string } | null;
@@ -189,45 +187,37 @@ export async function POST(req: NextRequest) {
   if (!prompt) return fail('Prompt cannot be empty', 400);
   if (prompt.length > 2000) return fail('Prompt is too long (max 2000 characters)', 400);
 
-  const db = getDb();
+  const db = await getDb();
   const currentMonth = todayJakartaISO().slice(0, 7);
-  const report = getFinancialReport(auth.workspaceId, 'month', currentMonth, undefined, undefined, db);
-  const netWorth = computeNetWorth(auth.workspaceId, db);
-  const wallets = listWallets(auth.workspaceId, db);
+  const report = await getFinancialReport(auth.workspaceId, 'month', currentMonth, undefined, undefined, db);
+  const netWorth = await computeNetWorth(auth.workspaceId, db);
+  const wallets = await listWallets(auth.workspaceId, db);
 
-  const categories = db
-    .prepare('SELECT name, type FROM transaction_categories WHERE workspace_id = ? ORDER BY sort_order ASC, id ASC')
-    .all(auth.workspaceId) as Array<{ name: string; type: string }>;
+  const categories = await db.all('SELECT name, type FROM transaction_categories WHERE workspace_id = ? ORDER BY sort_order ASC, id ASC', auth.workspaceId) as Array<{ name: string; type: string }>;
 
-  const budgets = db
-    .prepare(`
+  const budgets = await db.all(`
       SELECT name, total_limit_minor, start_date, end_date
       FROM budgets
       WHERE workspace_id = ? AND status = 'active'
       ORDER BY start_date DESC
       LIMIT 5
-    `)
-    .all(auth.workspaceId) as Array<{ name: string; total_limit_minor: number; start_date: string; end_date: string }>;
+    `, auth.workspaceId) as Array<{ name: string; total_limit_minor: number; start_date: string; end_date: string }>;
 
-  const goals = db
-    .prepare(`
+  const goals = await db.all(`
       SELECT name, target_amount_minor, current_amount_minor, status
       FROM savings_goals
       WHERE workspace_id = ? AND status != 'archived'
       ORDER BY id DESC
       LIMIT 5
-    `)
-    .all(auth.workspaceId) as Array<{ name: string; target_amount_minor: number; current_amount_minor: number; status: string }>;
+    `, auth.workspaceId) as Array<{ name: string; target_amount_minor: number; current_amount_minor: number; status: string }>;
 
-  const debts = db
-    .prepare(`
+  const debts = await db.all(`
       SELECT record_kind, counterparty_name, outstanding_amount_minor, due_date
       FROM debts
       WHERE workspace_id = ? AND status != 'settled'
       ORDER BY due_date IS NULL ASC, due_date ASC
       LIMIT 5
-    `)
-    .all(auth.workspaceId) as Array<{ record_kind: string; counterparty_name: string; outstanding_amount_minor: number; due_date: string | null }>;
+    `, auth.workspaceId) as Array<{ record_kind: string; counterparty_name: string; outstanding_amount_minor: number; due_date: string | null }>;
 
   const draftJson = tryParseTransactionDraft(prompt, wallets, categories);
   const lower = prompt.toLowerCase();
@@ -319,21 +309,32 @@ export async function POST(req: NextRequest) {
   }
 
   const now = new Date().toISOString();
-  const ins = db.prepare(`
-    INSERT INTO ai_messages (user_id, workspace_id, role, content, draft_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  const userMsgId = Number(ins.run(auth.user.id, auth.workspaceId, 'user', prompt, null, now).lastInsertRowid);
-  const assistantMsgId = Number(
-    ins.run(
-      auth.user.id,
-      auth.workspaceId,
-      'assistant',
-      reply,
-      draftJson ? JSON.stringify(draftJson) : null,
-      now
-    ).lastInsertRowid
+  const userMsgRes = await db.run(
+    `
+      INSERT INTO ai_messages (user_id, workspace_id, role, content, draft_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `,
+    auth.user.id,
+    auth.workspaceId,
+    'user',
+    prompt,
+    null,
+    now
   );
+  const userMsgId = Number(userMsgRes.lastInsertRowid);
+  const assistantMsgRes = await db.run(
+    `
+      INSERT INTO ai_messages (user_id, workspace_id, role, content, draft_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `,
+    auth.user.id,
+    auth.workspaceId,
+    'assistant',
+    reply,
+    draftJson ? JSON.stringify(draftJson) : null,
+    now
+  );
+  const assistantMsgId = Number(assistantMsgRes.lastInsertRowid);
 
   return ok({
     userMessage: { id: userMsgId, role: 'user', content: prompt, draftJson: null, createdAt: now },

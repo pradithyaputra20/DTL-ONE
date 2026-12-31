@@ -53,7 +53,7 @@ function barColor(status: DeadlineStatus): string {
 
 export function VehicleDetailView({ vehicleId }: { vehicleId: number }) {
   const router = useRouter();
-  const { notify } = useAppContext();
+  const { dataVersion, bumpDataVersion, notify } = useAppContext();
   const [data, setData] = useState<VehicleDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +97,7 @@ export function VehicleDetailView({ vehicleId }: { vehicleId: number }) {
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, dataVersion]);
 
   const openEdit = () => {
     if (!data) return;
@@ -140,6 +140,7 @@ export function VehicleDetailView({ vehicleId }: { vehicleId: number }) {
     }
     notify('Vehicle updated.', 'success');
     setEditOpen(false);
+    bumpDataVersion();
     void loadData();
   };
 
@@ -154,6 +155,7 @@ export function VehicleDetailView({ vehicleId }: { vehicleId: number }) {
       return;
     }
     notify('Vehicle removed.', 'success');
+    bumpDataVersion();
     router.push('/maintenance/vehicles');
   };
 

@@ -11,22 +11,20 @@ export const dynamic = 'force-dynamic';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
   const attachmentId = parseIntId(id);
   if (!attachmentId) return fail('Invalid attachment id', 400);
 
-  const db = getDb();
-  const row = db
-    .prepare(`
+  const db = await getDb();
+  const row = await db.get(`
       SELECT a.stored_filename, a.original_filename, a.mime_type
       FROM transaction_attachments a
       JOIN transactions t ON t.id = a.transaction_id
       WHERE a.id = ? AND t.workspace_id = ? AND t.deleted_at IS NULL
-    `)
-    .get(attachmentId, auth.workspaceId) as {
+    `, attachmentId, auth.workspaceId) as {
     stored_filename: string;
     original_filename: string;
     mime_type: string;

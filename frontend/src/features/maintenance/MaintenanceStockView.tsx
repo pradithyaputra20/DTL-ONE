@@ -34,7 +34,7 @@ function stockLabel(status: StockStatus): string {
 }
 
 export function MaintenanceStockView() {
-  const { activeWorkspaceId } = useAppContext();
+  const { activeWorkspaceId, dataVersion } = useAppContext();
   const [items, setItems] = useState<SparepartRecord[]>([]);
   const [categories, setCategories] = useState<MaintenanceCategoryRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -86,7 +86,7 @@ export function MaintenanceStockView() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData, activeWorkspaceId]);
+  }, [loadData, activeWorkspaceId, dataVersion]);
 
   const openDetail = async (part: SparepartRecord) => {
     setDetailPart(part);

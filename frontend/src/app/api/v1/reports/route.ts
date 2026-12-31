@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 const VALID_GRANULARITIES = new Set<PeriodGranularity>(['week', 'month', 'year', 'custom']);
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const sp = req.nextUrl.searchParams;
@@ -25,6 +25,6 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const report = getFinancialReport(auth.workspaceId, granularity, month, start, end);
+  const report = await getFinancialReport(auth.workspaceId, granularity, month, start, end);
   return ok(report);
 }

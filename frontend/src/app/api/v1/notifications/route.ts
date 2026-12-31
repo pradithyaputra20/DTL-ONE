@@ -7,19 +7,17 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all(`
       SELECT id, title, message, notification_type, read_at, created_at
       FROM notifications
       WHERE user_id = ? AND (workspace_id = ? OR workspace_id IS NULL)
       ORDER BY created_at DESC, id DESC
       LIMIT 50
-    `)
-    .all(auth.user.id, auth.workspaceId) as Array<{
+    `, auth.user.id, auth.workspaceId) as Array<{
     id: number;
     title: string;
     message: string;
@@ -42,7 +40,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -51,39 +49,35 @@ export async function PATCH(req: NextRequest) {
     all?: unknown;
   } | null;
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
 
   if (body?.markAllRead === true || body?.all === true) {
-    db.prepare(`
+    await db.run(`
       UPDATE notifications
       SET read_at = ?
       WHERE user_id = ? AND read_at IS NULL AND (workspace_id = ? OR workspace_id IS NULL)
-    `).run(now, auth.user.id, auth.workspaceId);
+    `, now, auth.user.id, auth.workspaceId);
   } else {
     const id = Number(body?.id);
     if (!Number.isInteger(id) || id <= 0) {
       return fail('Provide a valid notification id or markAllRead: true', 400);
     }
-    const res = db
-      .prepare(`
+    const res = await db.run(`
         UPDATE notifications
         SET read_at = ?
         WHERE id = ? AND user_id = ? AND (workspace_id = ? OR workspace_id IS NULL)
-      `)
-      .run(now, id, auth.user.id, auth.workspaceId);
+      `, now, id, auth.user.id, auth.workspaceId);
     if (Number(res.changes) === 0) {
       return fail('Notification not found', 404);
     }
   }
 
-  const unreadRow = db
-    .prepare(`
+  const unreadRow = await db.get(`
       SELECT COUNT(*) AS cnt
       FROM notifications
       WHERE user_id = ? AND read_at IS NULL AND (workspace_id = ? OR workspace_id IS NULL)
-    `)
-    .get(auth.user.id, auth.workspaceId) as { cnt: number };
+    `, auth.user.id, auth.workspaceId) as { cnt: number };
 
   return ok({ unreadCount: Number(unreadRow.cnt) }, 'Notifications updated');
 }

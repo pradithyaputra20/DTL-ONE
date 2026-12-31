@@ -40,30 +40,32 @@ test('stock status and KIR/STNK deadline indicators work accurately', () => {
   assert.ok(safe.daysRemaining > 30);
 });
 
-test('Stock In, multi-item Stock Out, and atomic over-stock rejection work properly', () => {
-  const db = createIsolatedTestDb(':memory:');
-  const wsRow = db.prepare('SELECT id, owner_user_id FROM workspaces ORDER BY id ASC LIMIT 1').get() as {
-    id: number;
-    owner_user_id: number;
-  };
+test('Stock In, multi-item Stock Out, and atomic over-stock rejection work properly', async () => {
+  const db = await createIsolatedTestDb(':memory:');
+  const wsRow = (await db.get<{ id: number; owner_user_id: number }>(
+    'SELECT id, owner_user_id FROM workspaces ORDER BY id ASC LIMIT 1'
+  ))!;
   const wsId = Number(wsRow.id);
   const userId = Number(wsRow.owner_user_id);
 
-  const oli = db
-    .prepare("SELECT id, category_id, current_stock FROM spareparts WHERE workspace_id = ? AND name = 'Oli Mesin'")
-    .get(wsId) as { id: number; category_id: number; current_stock: number };
-  const filter = db
-    .prepare("SELECT id, category_id, current_stock FROM spareparts WHERE workspace_id = ? AND name = 'Filter Oli'")
-    .get(wsId) as { id: number; category_id: number; current_stock: number };
-  const aki = db
-    .prepare("SELECT id, category_id, current_stock FROM spareparts WHERE workspace_id = ? AND name = 'Aki 12V 100Ah'")
-    .get(wsId) as { id: number; category_id: number; current_stock: number };
-  const vehicle = db
-    .prepare('SELECT id, driver FROM vehicles WHERE workspace_id = ? ORDER BY id ASC LIMIT 1')
-    .get(wsId) as { id: number; driver: string };
+  const oli = (await db.get<{ id: number; category_id: number; current_stock: number }>(
+    "SELECT id, category_id, current_stock FROM spareparts WHERE workspace_id = ? AND name = 'Oli Mesin'",
+    wsId
+  ))!;
+  const filter = (await db.get<{ id: number; category_id: number; current_stock: number }>(
+    "SELECT id, category_id, current_stock FROM spareparts WHERE workspace_id = ? AND name = 'Filter Oli'",
+    wsId
+  ))!;
+  const aki = (await db.get<{ id: number; category_id: number; current_stock: number }>(
+    "SELECT id, category_id, current_stock FROM spareparts WHERE workspace_id = ? AND name = 'Aki 12V 100Ah'",
+    wsId
+  ))!;
+  const vehicle = (await db.get<{ id: number; driver: string }>(
+    'SELECT id, driver FROM vehicles WHERE workspace_id = ? ORDER BY id ASC LIMIT 1',
+    wsId
+  ))!;
 
-  // Stock In increases quantity
-  const inTx = recordStockIn(db, {
+  const inTx = await recordStockIn(db, {
     workspaceId: wsId,
     userId,
     categoryId: oli.category_id,
@@ -74,14 +76,14 @@ test('Stock In, multi-item Stock Out, and atomic over-stock rejection work prope
     description: 'Restock drum',
   });
   assert.equal(inTx.type, 'stock_in');
-  const oliAfterIn = db.prepare('SELECT current_stock FROM spareparts WHERE id = ?').get(oli.id) as {
-    current_stock: number;
-  };
+  const oliAfterIn = (await db.get<{ current_stock: number }>(
+    'SELECT current_stock FROM spareparts WHERE id = ?',
+    oli.id
+  ))!;
   assert.equal(oliAfterIn.current_stock, oli.current_stock + 25.5);
 
-  // Over-stock on second row or duplicate rows MUST reject the entire transaction with ZERO partial saves
-  assert.throws(
-    () =>
+  await assert.rejects(
+    async () =>
       recordStockOut(db, {
         workspaceId: wsId,
         userId,
@@ -91,21 +93,20 @@ test('Stock In, multi-item Stock Out, and atomic over-stock rejection work prope
         time: '10:00',
         items: [
           { categoryId: oli.category_id, sparepartId: oli.id, quantity: 5 },
-          { categoryId: aki.category_id, sparepartId: aki.id, quantity: 1 }, // out of stock!
+          { categoryId: aki.category_id, sparepartId: aki.id, quantity: 1 },
         ],
       }),
     MaintenanceError
   );
 
-  // Oli stock must remain untouched after rolled-back Stock Out
-  const oliAfterFail = db.prepare('SELECT current_stock FROM spareparts WHERE id = ?').get(oli.id) as {
-    current_stock: number;
-  };
+  const oliAfterFail = (await db.get<{ current_stock: number }>(
+    'SELECT current_stock FROM spareparts WHERE id = ?',
+    oli.id
+  ))!;
   assert.equal(oliAfterFail.current_stock, oliAfterIn.current_stock);
 
-  // Duplicate sparepart rows whose sum exceeds available stock must also be rejected atomically
-  assert.throws(
-    () =>
+  await assert.rejects(
+    async () =>
       recordStockOut(db, {
         workspaceId: wsId,
         userId,
@@ -121,8 +122,7 @@ test('Stock In, multi-item Stock Out, and atomic over-stock rejection work prope
     MaintenanceError
   );
 
-  // Valid multi-item Stock Out commits atomically
-  const outTx = recordStockOut(db, {
+  const outTx = await recordStockOut(db, {
     workspaceId: wsId,
     userId,
     vehicleId: vehicle.id,
@@ -137,38 +137,38 @@ test('Stock In, multi-item Stock Out, and atomic over-stock rejection work prope
   });
   assert.equal(outTx.items.length, 2);
 
-  const oliAfterOut = db.prepare('SELECT current_stock FROM spareparts WHERE id = ?').get(oli.id) as {
-    current_stock: number;
-  };
-  const filterAfterOut = db.prepare('SELECT current_stock FROM spareparts WHERE id = ?').get(filter.id) as {
-    current_stock: number;
-  };
+  const oliAfterOut = (await db.get<{ current_stock: number }>(
+    'SELECT current_stock FROM spareparts WHERE id = ?',
+    oli.id
+  ))!;
+  const filterAfterOut = (await db.get<{ current_stock: number }>(
+    'SELECT current_stock FROM spareparts WHERE id = ?',
+    filter.id
+  ))!;
   assert.equal(oliAfterOut.current_stock, oliAfterIn.current_stock - 10);
   assert.equal(filterAfterOut.current_stock, filter.current_stock - 2);
 
-  // Dashboard, report, and calendar integration return real data
-  const dash = getMaintenanceDashboard(db, wsId);
+  const dash = await getMaintenanceDashboard(db, wsId);
   assert.ok(dash.summary.totalSparepartTypes >= 8);
   assert.ok(dash.summary.totalVehicles >= 4);
 
-  const calEvents = getVehicleCalendarEvents(db, wsId, '2020-01-01', '2030-12-31');
+  const calEvents = await getVehicleCalendarEvents(db, wsId, '2020-01-01', '2030-12-31');
   assert.ok(calEvents.some((e) => e.eventType === 'kir_due'));
   assert.ok(calEvents.some((e) => e.eventType === 'stnk_due'));
   assert.ok(calEvents.some((e) => e.eventType === 'kir_reminder'));
 });
 
 test('Maintenance Center Excel exports have exact PRD headers and ZERO price/cost columns', async () => {
-  const db = createIsolatedTestDb(':memory:');
-  const wsRow = db.prepare('SELECT id FROM workspaces ORDER BY id ASC LIMIT 1').get() as { id: number };
+  const db = await createIsolatedTestDb(':memory:');
+  const wsRow = (await db.get<{ id: number }>('SELECT id FROM workspaces ORDER BY id ASC LIMIT 1'))!;
   const wsId = Number(wsRow.id);
-  const { transactions } = listMaintenanceTransactions(db, wsId, { limit: 50 });
-  const vRow = db.prepare('SELECT * FROM vehicles WHERE workspace_id = ? LIMIT 1').get(wsId) as Record<string, unknown>;
+  const { transactions } = await listMaintenanceTransactions(db, wsId, { limit: 50 });
+  const vRow = (await db.get<Record<string, unknown>>('SELECT * FROM vehicles WHERE workspace_id = ? LIMIT 1', wsId))!;
   const vehicle = mapVehicleRow(vRow);
-  const report = getMaintenanceReport(db, wsId, { granularity: 'custom', startDate: '2020-01-01', endDate: '2030-12-31' });
+  const report = await getMaintenanceReport(db, wsId, { granularity: 'custom', startDate: '2020-01-01', endDate: '2030-12-31' });
 
   const bannedWords = ['price', 'cost', 'harga', 'biaya', 'amount', 'rupiah', 'subtotal'];
 
-  // History XLSX
   const histBuf = await buildMaintenanceHistoryXlsx(transactions);
   const histWb = new ExcelJS.Workbook();
   await histWb.xlsx.load(histBuf.buffer.slice(histBuf.byteOffset, histBuf.byteOffset + histBuf.byteLength) as ArrayBuffer);
@@ -190,7 +190,6 @@ test('Maintenance Center Excel exports have exact PRD headers and ZERO price/cos
     assert.ok(!bannedWords.some((b) => String(h).toLowerCase().includes(b)), `Unexpected money column: ${h}`);
   }
 
-  // Vehicle History XLSX
   const vehBuf = await buildVehicleHistoryXlsx(vehicle, transactions.filter((t) => t.vehicleId === vehicle.id));
   const vehWb = new ExcelJS.Workbook();
   await vehWb.xlsx.load(vehBuf.buffer.slice(vehBuf.byteOffset, vehBuf.byteOffset + vehBuf.byteLength) as ArrayBuffer);
@@ -206,7 +205,6 @@ test('Maintenance Center Excel exports have exact PRD headers and ZERO price/cos
     'Bukti',
   ]);
 
-  // Report XLSX
   const repBuf = await buildMaintenanceReportXlsx(report, 'ALL');
   const repWb = new ExcelJS.Workbook();
   await repWb.xlsx.load(repBuf.buffer.slice(repBuf.byteOffset, repBuf.byteOffset + repBuf.byteLength) as ArrayBuffer);

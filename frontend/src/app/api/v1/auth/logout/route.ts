@@ -17,14 +17,14 @@ export async function POST(req: NextRequest) {
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
 
   if (allSessions && token) {
-    const user = getSessionUserFromToken(token);
+    const user = await getSessionUserFromToken(token);
     if (user) {
-      destroyAllUserSessions(user.id);
+      await destroyAllUserSessions(user.id);
     } else {
-      destroySession(token);
+      await destroySession(token);
     }
   } else {
-    destroySession(token);
+    await destroySession(token);
   }
 
   const response = ok({ loggedOut: true, allSessions }, 'Signed out');

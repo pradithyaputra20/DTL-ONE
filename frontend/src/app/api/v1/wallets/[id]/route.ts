@@ -11,19 +11,19 @@ export const dynamic = 'force-dynamic';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
   const walletId = parseIntId(id);
   if (!walletId) return fail('Invalid wallet id', 400);
 
-  const db = getDb();
-  const wallet = listWallets(auth.workspaceId, db).find((w) => w.id === walletId);
+  const db = await getDb();
+  const wallet = (await listWallets(auth.workspaceId, db)).find((w) => w.id === walletId);
   if (!wallet) return fail('Wallet not found', 404);
 
-  const txRows = db
-    .prepare(`
+  const txRows = await db.all<Record<string, unknown>>(
+    `
       SELECT
         t.*,
         w.name AS wallet_name,
@@ -40,21 +40,24 @@ export async function GET(req: NextRequest, context: RouteContext) {
       WHERE t.workspace_id = ? AND t.wallet_id = ? AND t.deleted_at IS NULL
       ORDER BY t.transaction_date DESC, t.id DESC
       LIMIT 20
-    `)
-    .all(auth.workspaceId, walletId) as Array<Record<string, unknown>>;
+    `,
+    auth.workspaceId,
+    walletId
+  );
 
   const tagsByTx = new Map<number, string[]>();
   if (txRows.length > 0) {
     const ids = txRows.map((r) => Number(r.id));
     const placeholders = ids.map(() => '?').join(',');
-    const tagRows = db
-      .prepare(`
+    const tagRows = await db.all<{ transaction_id: number; name: string }>(
+      `
         SELECT r.transaction_id, tg.name
         FROM transaction_tag_relations r
         JOIN transaction_tags tg ON tg.id = r.tag_id
         WHERE r.transaction_id IN (${placeholders})
-      `)
-      .all(...ids) as Array<{ transaction_id: number; name: string }>;
+      `,
+      ...ids
+    );
     for (const tr of tagRows) {
       const list = tagsByTx.get(Number(tr.transaction_id)) ?? [];
       list.push(tr.name);
@@ -98,17 +101,15 @@ export async function GET(req: NextRequest, context: RouteContext) {
 }
 
 export async function PUT(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
   const walletId = parseIntId(id);
   if (!walletId) return fail('Invalid wallet id', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT id, name, icon, folder_id, include_in_total, institution_name, wallet_type FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-    .get(walletId, auth.workspaceId) as {
+  const db = await getDb();
+  const existing = await db.get<{
     id: number;
     name: string;
     icon: string | null;
@@ -116,7 +117,11 @@ export async function PUT(req: NextRequest, context: RouteContext) {
     include_in_total: number;
     institution_name: string | null;
     wallet_type: string;
-  } | undefined;
+  }>(
+    'SELECT id, name, icon, folder_id, include_in_total, institution_name, wallet_type FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1',
+    walletId,
+    auth.workspaceId
+  );
 
   if (!existing) return fail('Wallet not found', 404);
 
@@ -135,9 +140,12 @@ export async function PUT(req: NextRequest, context: RouteContext) {
       } | null;
     } | null;
 
-    const nextName = body?.name !== undefined
-      ? (typeof body.name === 'string' ? body.name.trim() : '')
-      : existing.name;
+    const nextName =
+      body?.name !== undefined
+        ? typeof body.name === 'string'
+          ? body.name.trim()
+          : ''
+        : existing.name;
     if (!nextName || nextName.length > 80) {
       return fail('Wallet name must be between 1 and 80 characters', 400);
     }
@@ -151,91 +159,117 @@ export async function PUT(req: NextRequest, context: RouteContext) {
         if (!Number.isInteger(parsedFolder) || parsedFolder <= 0) {
           return fail('Invalid folderId', 400);
         }
-        const folderExists = db
-          .prepare('SELECT id FROM wallet_folders WHERE id = ? AND workspace_id = ?')
-          .get(parsedFolder, auth.workspaceId);
+        const folderExists = await db.get('SELECT id FROM wallet_folders WHERE id = ? AND workspace_id = ?', parsedFolder, auth.workspaceId);
         if (!folderExists) return fail('Folder not found in this workspace', 404);
         nextFolderId = parsedFolder;
       }
     }
 
-    const nextInclude = body?.includeInTotal !== undefined
-      ? (body.includeInTotal ? 1 : 0)
-      : existing.include_in_total;
+    const nextInclude =
+      body?.includeInTotal !== undefined ? (body.includeInTotal ? 1 : 0) : existing.include_in_total;
 
-    const nextInstitution = body?.institutionName !== undefined
-      ? (typeof body.institutionName === 'string' && body.institutionName.trim()
-        ? body.institutionName.trim().slice(0, 80)
-        : null)
-      : existing.institution_name;
+    const nextInstitution =
+      body?.institutionName !== undefined
+        ? typeof body.institutionName === 'string' && body.institutionName.trim()
+          ? body.institutionName.trim().slice(0, 80)
+          : null
+        : existing.institution_name;
 
-    const nextIcon = body?.icon !== undefined
-      ? (typeof body.icon === 'string' && body.icon.trim() ? body.icon.trim().slice(0, 64) : null)
-      : existing.icon;
+    const nextIcon =
+      body?.icon !== undefined
+        ? typeof body.icon === 'string' && body.icon.trim()
+          ? body.icon.trim().slice(0, 64)
+          : null
+        : existing.icon;
 
     const now = new Date().toISOString();
 
-    db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(`
-        UPDATE wallets
-        SET name = ?, icon = ?, folder_id = ?, include_in_total = ?, institution_name = ?, updated_at = ?
-        WHERE id = ? AND workspace_id = ?
-      `).run(nextName, nextIcon, nextFolderId, nextInclude, nextInstitution, now, walletId, auth.workspaceId);
+      await db.transaction(async (tx) => {
+        await tx.run(
+          `
+            UPDATE wallets
+            SET name = ?, icon = ?, folder_id = ?, include_in_total = ?, institution_name = ?, updated_at = ?
+            WHERE id = ? AND workspace_id = ?
+          `,
+          nextName,
+          nextIcon,
+          nextFolderId,
+          nextInclude,
+          nextInstitution,
+          now,
+          walletId,
+          auth.workspaceId
+        );
 
-      if (body?.creditCard) {
-        const existingCc = db
-          .prepare('SELECT id, credit_limit_minor, billing_day, due_day, minimum_payment_minor FROM credit_cards WHERE wallet_id = ?')
-          .get(walletId) as {
-          id: number;
-          credit_limit_minor: number;
-          billing_day: number;
-          due_day: number;
-          minimum_payment_minor: number;
-        } | undefined;
+        if (body?.creditCard) {
+          const existingCc = await tx.get<{
+            id: number;
+            credit_limit_minor: number;
+            billing_day: number;
+            due_day: number;
+            minimum_payment_minor: number;
+          }>(
+            'SELECT id, credit_limit_minor, billing_day, due_day, minimum_payment_minor FROM credit_cards WHERE wallet_id = ?',
+            walletId
+          );
 
-        const limitMinor = body.creditCard.creditLimit !== undefined
-          ? toMinor(Number(body.creditCard.creditLimit))
-          : (existingCc?.credit_limit_minor ?? 0);
-        const billingDay = body.creditCard.billingDay !== undefined
-          ? Number(body.creditCard.billingDay)
-          : (existingCc?.billing_day ?? 25);
-        const dueDay = body.creditCard.dueDay !== undefined
-          ? Number(body.creditCard.dueDay)
-          : (existingCc?.due_day ?? 5);
-        const minPayMinor = body.creditCard.minimumPayment !== undefined
-          ? toMinor(Number(body.creditCard.minimumPayment))
-          : (existingCc?.minimum_payment_minor ?? 0);
+          const limitMinor =
+            body.creditCard.creditLimit !== undefined
+              ? toMinor(Number(body.creditCard.creditLimit))
+              : existingCc?.credit_limit_minor ?? 0;
+          const billingDay =
+            body.creditCard.billingDay !== undefined
+              ? Number(body.creditCard.billingDay)
+              : existingCc?.billing_day ?? 25;
+          const dueDay =
+            body.creditCard.dueDay !== undefined ? Number(body.creditCard.dueDay) : existingCc?.due_day ?? 5;
+          const minPayMinor =
+            body.creditCard.minimumPayment !== undefined
+              ? toMinor(Number(body.creditCard.minimumPayment))
+              : existingCc?.minimum_payment_minor ?? 0;
 
-        if (!Number.isInteger(billingDay) || billingDay < 1 || billingDay > 31) {
-          throw new Error('Billing day must be between 1 and 31');
+          if (!Number.isInteger(billingDay) || billingDay < 1 || billingDay > 31) {
+            throw new Error('Billing day must be between 1 and 31');
+          }
+          if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31) {
+            throw new Error('Due day must be between 1 and 31');
+          }
+
+          if (existingCc) {
+            await tx.run(
+              `
+                UPDATE credit_cards
+                SET credit_limit_minor = ?, billing_day = ?, due_day = ?, minimum_payment_minor = ?
+                WHERE wallet_id = ?
+              `,
+              limitMinor,
+              billingDay,
+              dueDay,
+              minPayMinor,
+              walletId
+            );
+          } else {
+            await tx.run(
+              `
+                INSERT INTO credit_cards (wallet_id, credit_limit_minor, billing_day, due_day, minimum_payment_minor)
+                VALUES (?, ?, ?, ?, ?)
+              `,
+              walletId,
+              limitMinor,
+              billingDay,
+              dueDay,
+              minPayMinor
+            );
+          }
         }
-        if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31) {
-          throw new Error('Due day must be between 1 and 31');
-        }
-
-        if (existingCc) {
-          db.prepare(`
-            UPDATE credit_cards
-            SET credit_limit_minor = ?, billing_day = ?, due_day = ?, minimum_payment_minor = ?
-            WHERE wallet_id = ?
-          `).run(limitMinor, billingDay, dueDay, minPayMinor, walletId);
-        } else {
-          db.prepare(`
-            INSERT INTO credit_cards (wallet_id, credit_limit_minor, billing_day, due_day, minimum_payment_minor)
-            VALUES (?, ?, ?, ?, ?)
-          `).run(walletId, limitMinor, billingDay, dueDay, minPayMinor);
-        }
-      }
-
-      db.exec('COMMIT');
+      });
     } catch (txErr) {
-      db.exec('ROLLBACK');
       const msg = txErr instanceof Error ? txErr.message : 'Failed to update wallet';
       return fail(msg, 400);
     }
 
-    const updated = listWallets(auth.workspaceId, db).find((w) => w.id === walletId);
+    const updated = (await listWallets(auth.workspaceId, db)).find((w) => w.id === walletId);
     return ok(updated, 'Wallet updated');
   } catch (err) {
     console.error('PUT /api/v1/wallets/[id] error:', err);
@@ -243,18 +277,23 @@ export async function PUT(req: NextRequest, context: RouteContext) {
   }
 }
 
+export const PATCH = PUT;
+
 export async function DELETE(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
   const walletId = parseIntId(id);
   if (!walletId) return fail('Invalid wallet id', 400);
 
-  const db = getDb();
-  const res = db
-    .prepare('UPDATE wallets SET is_active = 0, updated_at = ? WHERE id = ? AND workspace_id = ? AND is_active = 1')
-    .run(new Date().toISOString(), walletId, auth.workspaceId);
+  const db = await getDb();
+  const res = await db.run(
+    'UPDATE wallets SET is_active = 0, updated_at = ? WHERE id = ? AND workspace_id = ? AND is_active = 1',
+    new Date().toISOString(),
+    walletId,
+    auth.workspaceId
+  );
 
   if (Number(res.changes) === 0) {
     return fail('Wallet not found', 404);

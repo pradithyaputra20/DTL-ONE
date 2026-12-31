@@ -42,12 +42,8 @@ export async function POST(req: NextRequest) {
       return fail('Email or account username and password are required', 400);
     }
 
-    const db = getDb();
-    const userRow = db
-      .prepare(
-        'SELECT id, email, password_hash, status, email_verified_at FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?'
-      )
-      .get(rawIdentifier, rawIdentifier) as UserAuthRow | undefined;
+    const db = await getDb();
+    const userRow = await db.get('SELECT id, email, password_hash, status, email_verified_at FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?', rawIdentifier, rawIdentifier) as UserAuthRow | undefined;
 
     if (!userRow || userRow.status !== 'active' || !verifyPassword(password, userRow.password_hash)) {
       return fail('Invalid account credentials', 401);
@@ -63,10 +59,10 @@ export async function POST(req: NextRequest) {
 
     const userId = Number(userRow.id);
     const now = new Date().toISOString();
-    db.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').run(now, now, userId);
+    await db.run('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?', now, now, userId);
 
-    const { token, expiresAt } = createSession(userId, undefined, db, { rememberMe });
-    const sessionUser = loadUserWithWorkspaces(userId, null, db);
+    const { token, expiresAt } = await createSession(userId, undefined, db, { rememberMe });
+    const sessionUser = await loadUserWithWorkspaces(userId, null, db);
     if (!sessionUser) {
       return fail('Failed to load account profile', 500);
     }

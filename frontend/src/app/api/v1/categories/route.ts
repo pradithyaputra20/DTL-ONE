@@ -25,36 +25,32 @@ function mapCategory(row: Record<string, unknown>): CategoryRecord {
 }
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const rawType = req.nextUrl.searchParams.get('type');
-  const db = getDb();
+  const db = await getDb();
 
   let rows: Array<Record<string, unknown>>;
   if (rawType === 'income' || rawType === 'expense') {
-    rows = db
-      .prepare(`
+    rows = await db.all(`
         SELECT * FROM transaction_categories
         WHERE workspace_id = ? AND type = ?
         ORDER BY is_favorite DESC, sort_order ASC, name ASC
-      `)
-      .all(auth.workspaceId, rawType) as Array<Record<string, unknown>>;
+      `, auth.workspaceId, rawType) as Array<Record<string, unknown>>;
   } else {
-    rows = db
-      .prepare(`
+    rows = await db.all(`
         SELECT * FROM transaction_categories
         WHERE workspace_id = ?
         ORDER BY type ASC, is_favorite DESC, sort_order ASC, name ASC
-      `)
-      .all(auth.workspaceId) as Array<Record<string, unknown>>;
+      `, auth.workspaceId) as Array<Record<string, unknown>>;
   }
 
   return ok({ categories: rows.map(mapCategory) });
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -92,30 +88,24 @@ export async function POST(req: NextRequest) {
   }
 
   let parentId: number | null = null;
-  const db = getDb();
+  const db = await getDb();
   if (body?.parentId !== undefined && body?.parentId !== null && body?.parentId !== '') {
     const parsedParent = Number(body.parentId);
     if (!Number.isInteger(parsedParent) || parsedParent <= 0) {
       return fail('Invalid parentId', 400);
     }
-    const parentRow = db
-      .prepare('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-      .get(parsedParent, auth.workspaceId);
+    const parentRow = await db.get('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?', parsedParent, auth.workspaceId);
     if (!parentRow) return fail('Parent category not found in this workspace', 404);
     parentId = parsedParent;
   }
 
-  const res = db
-    .prepare(`
+  const res = await db.run(`
       INSERT INTO transaction_categories (
         workspace_id, name, type, kind, icon, color, parent_id, sort_order, is_favorite, is_default
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-    `)
-    .run(auth.workspaceId, name, type, rawKind, icon, color, parentId, sortOrder, isFavorite);
+    `, auth.workspaceId, name, type, rawKind, icon, color, parentId, sortOrder, isFavorite);
 
-  const created = db
-    .prepare('SELECT * FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-    .get(Number(res.lastInsertRowid), auth.workspaceId) as Record<string, unknown>;
+  const created = await db.get('SELECT * FROM transaction_categories WHERE id = ? AND workspace_id = ?', Number(res.lastInsertRowid), auth.workspaceId) as Record<string, unknown>;
 
   return ok(mapCategory(created), 'Category created', 201);
 }

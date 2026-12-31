@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const rawMonth = req.nextUrl.searchParams.get('month') ?? todayJakartaISO().slice(0, 7);
@@ -23,10 +23,9 @@ export async function GET(req: NextRequest) {
   const monthStart = `${rawMonth}-01`;
   const monthEnd = `${rawMonth}-${String(daysInMonth).padStart(2, '0')}`;
 
-  const db = getDb();
+  const db = await getDb();
 
-  const dailyRows = db
-    .prepare(`
+  const dailyRows = await db.all(`
       SELECT
         substr(transaction_date, 1, 10) AS day,
         COALESCE(SUM(CASE WHEN transaction_type = 'income' THEN amount_minor ELSE 0 END), 0) AS income_minor,
@@ -37,8 +36,7 @@ export async function GET(req: NextRequest) {
         AND substr(transaction_date, 1, 10) BETWEEN ? AND ?
       GROUP BY substr(transaction_date, 1, 10)
       ORDER BY day ASC
-    `)
-    .all(auth.workspaceId, monthStart, monthEnd) as Array<{
+    `, auth.workspaceId, monthStart, monthEnd) as Array<{
     day: string;
     income_minor: number;
     expense_minor: number;
@@ -52,8 +50,7 @@ export async function GET(req: NextRequest) {
     count: Number(d.count),
   }));
 
-  const recurringRows = db
-    .prepare(`
+  const recurringRows = await db.all(`
       SELECT r.id, r.title, r.transaction_type, r.amount_minor, r.currency_code,
              r.frequency, r.next_execution_date, r.status, w.name AS wallet_name
       FROM recurring_transactions r
@@ -61,8 +58,7 @@ export async function GET(req: NextRequest) {
       WHERE r.workspace_id = ? AND r.status = 'active'
         AND substr(r.next_execution_date, 1, 10) BETWEEN ? AND ?
       ORDER BY r.next_execution_date ASC
-    `)
-    .all(auth.workspaceId, monthStart, monthEnd) as Array<Record<string, unknown>>;
+    `, auth.workspaceId, monthStart, monthEnd) as Array<Record<string, unknown>>;
 
   const recurringBills = recurringRows.map((r) => ({
     id: Number(r.id),
@@ -75,15 +71,13 @@ export async function GET(req: NextRequest) {
     walletName: String(r.wallet_name),
   }));
 
-  const debtRows = db
-    .prepare(`
+  const debtRows = await db.all(`
       SELECT id, record_kind, counterparty_name, outstanding_amount_minor, due_date, status
       FROM debts
       WHERE workspace_id = ? AND status != 'settled' AND due_date IS NOT NULL
         AND substr(due_date, 1, 10) BETWEEN ? AND ?
       ORDER BY due_date ASC
-    `)
-    .all(auth.workspaceId, monthStart, monthEnd) as Array<Record<string, unknown>>;
+    `, auth.workspaceId, monthStart, monthEnd) as Array<Record<string, unknown>>;
 
   const debtDueDates = debtRows.map((d) => ({
     id: Number(d.id),
@@ -110,7 +104,7 @@ export async function GET(req: NextRequest) {
 
   const monthIncomeMinor = daily.reduce((acc, d) => acc + d.incomeMinor, 0);
   const monthExpenseMinor = daily.reduce((acc, d) => acc + d.expenseMinor, 0);
-  const vehicleEvents = getVehicleCalendarEvents(db, auth.workspaceId, monthStart, monthEnd);
+  const vehicleEvents = await getVehicleCalendarEvents(db, auth.workspaceId, monthStart, monthEnd);
 
   return ok({
     month: rawMonth,

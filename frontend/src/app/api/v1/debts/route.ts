@@ -1,14 +1,14 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireAuth, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
-import { todayJakartaISO, toMinor } from '@/lib/finance/money';
+import { todayJakartaISO } from '@/lib/finance/money';
 import type { DebtRecord } from '@/types/finance';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const kind = req.nextUrl.searchParams.get('kind');
@@ -19,28 +19,22 @@ export async function GET(req: NextRequest) {
     params.push(kind);
   }
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all<Record<string, unknown>>(
+    `
       SELECT id, workspace_id, record_kind, counterparty_name, principal_amount_minor,
              outstanding_amount_minor, interest_rate, start_date, due_date, status, notes, created_at
       FROM debts
       WHERE ${clauses.join(' AND ')}
       ORDER BY CASE WHEN status = 'overdue' THEN 0 WHEN status = 'active' THEN 1 ELSE 2 END,
                due_date IS NULL ASC, due_date ASC, id DESC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
-
-  const payStmt = db.prepare(`
-    SELECT p.id, p.amount_minor, p.payment_date, p.wallet_id, w.name AS wallet_name, p.notes
-    FROM debt_payments p
-    LEFT JOIN wallets w ON w.id = p.wallet_id
-    WHERE p.debt_id = ?
-    ORDER BY p.payment_date DESC, p.id DESC
-  `);
+    `,
+    ...params
+  );
 
   const today = todayJakartaISO();
-  const records: DebtRecord[] = rows.map((r) => {
+  const records: DebtRecord[] = [];
+  for (const r of rows) {
     const id = Number(r.id);
     const dueDate = r.due_date ? String(r.due_date).slice(0, 10) : null;
     const rawStatus = String(r.status);
@@ -51,7 +45,18 @@ export async function GET(req: NextRequest) {
           ? 'overdue'
           : 'active';
 
-    const payments = (payStmt.all(id) as Array<Record<string, unknown>>).map((p) => ({
+    const payRows = await db.all<Record<string, unknown>>(
+      `
+        SELECT p.id, p.amount_minor, p.payment_date, p.wallet_id, w.name AS wallet_name, p.notes
+        FROM debt_payments p
+        LEFT JOIN wallets w ON w.id = p.wallet_id
+        WHERE p.debt_id = ?
+        ORDER BY p.payment_date DESC, p.id DESC
+      `,
+      id
+    );
+
+    const payments = payRows.map((p) => ({
       id: Number(p.id),
       amountMinor: Number(p.amount_minor),
       paymentDate: String(p.payment_date).slice(0, 10),
@@ -60,7 +65,7 @@ export async function GET(req: NextRequest) {
       notes: p.notes ? String(p.notes) : null,
     }));
 
-    return {
+    records.push({
       id,
       workspaceId: Number(r.workspace_id),
       recordKind: r.record_kind === 'receivable' ? 'receivable' : 'debt',
@@ -73,8 +78,8 @@ export async function GET(req: NextRequest) {
       status,
       notes: r.notes ? String(r.notes) : null,
       payments,
-    };
-  });
+    });
+  }
 
   return ok(records);
 }
@@ -83,7 +88,9 @@ interface CreateDebtBody {
   recordKind?: 'debt' | 'receivable';
   counterpartyName?: string;
   principalAmount?: number;
+  principalAmountMinor?: number;
   outstandingAmount?: number;
+  outstandingAmountMinor?: number;
   interestRate?: number;
   startDate?: string;
   dueDate?: string | null;
@@ -91,7 +98,7 @@ interface CreateDebtBody {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CreateDebtBody | null;
@@ -99,19 +106,19 @@ export async function POST(req: NextRequest) {
 
   const recordKind: 'debt' | 'receivable' = body.recordKind === 'receivable' ? 'receivable' : 'debt';
   const counterpartyName = (body.counterpartyName ?? '').trim();
-  const principalAmount = Number(body.principalAmount ?? 0);
-  const outstandingAmount =
-    body.outstandingAmount !== undefined ? Number(body.outstandingAmount) : principalAmount;
+  const principalMinor = resolveMinorAmount(body.principalAmountMinor, body.principalAmount) ?? 0;
+  const resolvedOutstanding = resolveMinorAmount(body.outstandingAmountMinor, body.outstandingAmount);
+  const outstandingMinor = resolvedOutstanding !== undefined ? resolvedOutstanding : principalMinor;
   const interestRate = Number(body.interestRate ?? 0);
   const startDate = (body.startDate ?? todayJakartaISO()).slice(0, 10);
   const dueDate = body.dueDate ? String(body.dueDate).slice(0, 10) : null;
   const notes = body.notes ? String(body.notes).trim().slice(0, 500) : null;
 
   if (!counterpartyName) return fail('Counterparty name is required', 400);
-  if (!Number.isFinite(principalAmount) || principalAmount <= 0) {
+  if (!Number.isFinite(principalMinor) || principalMinor <= 0) {
     return fail('principalAmount must be greater than zero', 400);
   }
-  if (!Number.isFinite(outstandingAmount) || outstandingAmount < 0) {
+  if (!Number.isFinite(outstandingMinor) || outstandingMinor < 0) {
     return fail('outstandingAmount cannot be negative', 400);
   }
   if (!Number.isFinite(interestRate) || interestRate < 0) {
@@ -124,31 +131,29 @@ export async function POST(req: NextRequest) {
     return fail('Invalid dueDate format (expected YYYY-MM-DD)', 400);
   }
 
-  const outstandingMinor = toMinor(outstandingAmount);
   const status = outstandingMinor === 0 ? 'settled' : 'active';
   const now = new Date().toISOString();
 
-  const db = getDb();
-  const res = db
-    .prepare(`
+  const db = await getDb();
+  const res = await db.run(
+    `
       INSERT INTO debts (
         workspace_id, record_kind, counterparty_name, principal_amount_minor,
         outstanding_amount_minor, interest_rate, start_date, due_date, status, notes, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      auth.workspaceId,
-      recordKind,
-      counterpartyName,
-      toMinor(principalAmount),
-      outstandingMinor,
-      interestRate,
-      startDate,
-      dueDate,
-      status,
-      notes,
-      now
-    );
+    `,
+    auth.workspaceId,
+    recordKind,
+    counterpartyName,
+    principalMinor,
+    outstandingMinor,
+    interestRate,
+    startDate,
+    dueDate,
+    status,
+    notes,
+    now
+  );
 
   return ok({ id: Number(res.lastInsertRowid) }, recordKind === 'debt' ? 'Debt created' : 'Receivable created', 201);
 }

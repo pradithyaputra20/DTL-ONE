@@ -6,7 +6,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const user = getSessionUserFromRequest(req);
+  const user = await getSessionUserFromRequest(req);
   if (!user) {
     return fail('Authentication required', 401);
   }

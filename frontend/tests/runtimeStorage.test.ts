@@ -68,14 +68,19 @@ test('local development preserves frontend/data paths when not serverless', () =
   );
 });
 
-test('getSessionUserFromToken returns null without creating DB directory when token is missing', () => {
+test('getSessionUserFromToken returns null without creating DB directory when token is missing', async () => {
   const nonexistentDir = path.join(os.tmpdir(), `dtl-no-create-${Date.now()}`);
   const dbPath = path.join(nonexistentDir, 'should_not_exist.db');
-  withEnv({ DTL_DB_PATH: dbPath }, () => {
-    const user = getSessionUserFromToken(undefined);
+  const prev = process.env.DTL_DB_PATH;
+  process.env.DTL_DB_PATH = dbPath;
+  try {
+    const user = await getSessionUserFromToken(undefined);
     assert.equal(user, null);
     assert.equal(fs.existsSync(nonexistentDir), false);
-  });
+  } finally {
+    if (prev === undefined) delete process.env.DTL_DB_PATH;
+    else process.env.DTL_DB_PATH = prev;
+  }
 });
 
 test('getLaravelApiUrl validates and normalizes backend URL', () => {

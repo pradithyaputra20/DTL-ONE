@@ -24,7 +24,7 @@ import type {
 const COMMON_UNITS = ['Pcs', 'Liter', 'Kg', 'Set', 'Bottle', 'Box', 'Meter', 'Unit'];
 
 export function MaintenanceCategoriesView() {
-  const { activeWorkspaceId, notify } = useAppContext();
+  const { activeWorkspaceId, dataVersion, bumpDataVersion, notify } = useAppContext();
   const [tab, setTab] = useState<'spareparts' | 'categories'>('spareparts');
 
   const [categories, setCategories] = useState<MaintenanceCategoryRecord[]>([]);
@@ -79,7 +79,7 @@ export function MaintenanceCategoriesView() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData, activeWorkspaceId]);
+  }, [loadData, activeWorkspaceId, dataVersion]);
 
   const openAddCat = () => {
     setEditingCat(null);
@@ -107,7 +107,7 @@ export function MaintenanceCategoriesView() {
     }
     setSavingCat(true);
     const res = editingCat
-      ? await apiFetch(`/api/v1/maintenance/categories/${editingCat.id}`, {
+      ? await apiFetch<MaintenanceCategoryRecord>(`/api/v1/maintenance/categories/${editingCat.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
             name: catName.trim(),
@@ -116,7 +116,7 @@ export function MaintenanceCategoriesView() {
             description: catDesc.trim() || null,
           }),
         })
-      : await apiFetch('/api/v1/maintenance/categories', {
+      : await apiFetch<MaintenanceCategoryRecord>('/api/v1/maintenance/categories', {
           method: 'POST',
           body: JSON.stringify({
             name: catName.trim(),
@@ -130,8 +130,24 @@ export function MaintenanceCategoriesView() {
       notify(res.message || 'Failed to save category.', 'error');
       return;
     }
+    const savedCat = res.data;
+    if (savedCat && savedCat.id) {
+      setCategories((prev) => {
+        const idx = prev.findIndex((c) => c.id === savedCat.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = savedCat;
+          return next;
+        }
+        return [...prev, savedCat].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      if (!editingCat) {
+        setSpCatId(String(savedCat.id));
+      }
+    }
     notify(editingCat ? 'Category updated.' : 'Category created.', 'success');
     setCatModalOpen(false);
+    bumpDataVersion();
     void loadData();
   };
 
@@ -172,7 +188,7 @@ export function MaintenanceCategoriesView() {
 
     setSavingSp(true);
     const res = editingSp
-      ? await apiFetch(`/api/v1/maintenance/spareparts/${editingSp.id}`, {
+      ? await apiFetch<SparepartRecord>(`/api/v1/maintenance/spareparts/${editingSp.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
             name: spName.trim(),
@@ -184,7 +200,7 @@ export function MaintenanceCategoriesView() {
             description: spDesc.trim() || null,
           }),
         })
-      : await apiFetch('/api/v1/maintenance/spareparts', {
+      : await apiFetch<SparepartRecord>('/api/v1/maintenance/spareparts', {
           method: 'POST',
           body: JSON.stringify({
             name: spName.trim(),
@@ -202,8 +218,21 @@ export function MaintenanceCategoriesView() {
       notify(res.message || 'Failed to save sparepart.', 'error');
       return;
     }
+    const savedSp = res.data;
+    if (savedSp && savedSp.id) {
+      setSpareparts((prev) => {
+        const idx = prev.findIndex((s) => s.id === savedSp.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = savedSp;
+          return next;
+        }
+        return [savedSp, ...prev];
+      });
+    }
     notify(editingSp ? 'Sparepart updated.' : 'Sparepart added.', 'success');
     setSpModalOpen(false);
+    bumpDataVersion();
     void loadData();
   };
 
@@ -219,8 +248,11 @@ export function MaintenanceCategoriesView() {
       setDeleteCatTarget(null);
       return;
     }
+    const deletedId = deleteCatTarget.id;
+    setCategories((prev) => prev.filter((c) => c.id !== deletedId));
     notify('Category deleted.', 'success');
     setDeleteCatTarget(null);
+    bumpDataVersion();
     void loadData();
   };
 
@@ -236,8 +268,11 @@ export function MaintenanceCategoriesView() {
       setDeleteSpTarget(null);
       return;
     }
+    const deletedId = deleteSpTarget.id;
+    setSpareparts((prev) => prev.filter((s) => s.id !== deletedId));
     notify('Sparepart deleted.', 'success');
     setDeleteSpTarget(null);
+    bumpDataVersion();
     void loadData();
   };
 
@@ -551,6 +586,18 @@ export function MaintenanceCategoriesView() {
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
+              {categories.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSpModalOpen(false);
+                    openAddCat();
+                  }}
+                  className="text-left text-[12px] font-semibold text-on-surface underline underline-offset-2"
+                >
+                  No categories yet — click here to create one first.
+                </button>
+              ) : null}
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="sp-type" className="text-[12px] font-semibold text-on-surface">

@@ -6,23 +6,21 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
   if (auth.user.role !== 'super_admin') {
     return fail('Super Admin access required.', 403);
   }
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all(`
       SELECT id, name, username, email, phone, role, requested_role, role_approval_status,
              email_verified_at, status, created_at
       FROM users
       ORDER BY
         CASE WHEN role_approval_status = 'pending' THEN 0 ELSE 1 END,
         id DESC
-    `)
-    .all() as Array<Record<string, unknown>>;
+    `) as Array<Record<string, unknown>>;
 
   return ok(
     rows.map((r) => ({
@@ -42,7 +40,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
   if (auth.user.role !== 'super_admin') {
     return fail('Super Admin access required.', 403);
@@ -62,33 +60,25 @@ export async function PATCH(req: NextRequest) {
     return fail('You cannot remove your own Super Admin role.', 400);
   }
 
-  const db = getDb();
-  const target = db
-    .prepare('SELECT id, role, requested_role FROM users WHERE id = ?')
-    .get(userId) as { id: number; role: string; requested_role: string | null } | undefined;
+  const db = await getDb();
+  const target = await db.get('SELECT id, role, requested_role FROM users WHERE id = ?', userId) as { id: number; role: string; requested_role: string | null } | undefined;
   if (!target) {
     return fail('User not found.', 404);
   }
 
   const now = new Date().toISOString();
   if (body?.decision === 'approve_super_admin') {
-    db.prepare(
-      "UPDATE users SET role = 'super_admin', role_approval_status = 'approved', updated_at = ? WHERE id = ?"
-    ).run(now, userId);
+    await db.run("UPDATE users SET role = 'super_admin', role_approval_status = 'approved', updated_at = ? WHERE id = ?", now, userId);
     return ok({ userId, role: 'super_admin', roleApprovalStatus: 'approved' }, 'Super Admin role approved.');
   }
 
   if (body?.decision === 'reject_super_admin') {
-    db.prepare(
-      "UPDATE users SET role = 'admin', role_approval_status = 'rejected', updated_at = ? WHERE id = ?"
-    ).run(now, userId);
+    await db.run("UPDATE users SET role = 'admin', role_approval_status = 'rejected', updated_at = ? WHERE id = ?", now, userId);
     return ok({ userId, role: 'admin', roleApprovalStatus: 'rejected' }, 'Super Admin request declined.');
   }
 
   if (body?.role === 'super_admin' || body?.role === 'admin' || body?.role === 'user') {
-    db.prepare(
-      "UPDATE users SET role = ?, role_approval_status = 'approved', updated_at = ? WHERE id = ?"
-    ).run(body.role, now, userId);
+    await db.run("UPDATE users SET role = ?, role_approval_status = 'approved', updated_at = ? WHERE id = ?", body.role, now, userId);
     return ok({ userId, role: body.role, roleApprovalStatus: 'approved' }, 'User role updated.');
   }
 

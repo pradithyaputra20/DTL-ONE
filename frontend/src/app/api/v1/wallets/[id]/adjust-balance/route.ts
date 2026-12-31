@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (!reason) return fail('A reason is required for balance adjustments', 400);
 
   try {
-    const result = createBalanceAdjustment({
+    const result = await createBalanceAdjustment({
       workspaceId: auth.workspaceId,
       userId: auth.user.id,
       walletId,

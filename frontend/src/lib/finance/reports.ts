@@ -1,12 +1,12 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getDb } from '@/lib/db/client';
+import { getDb, type DbClient } from '@/lib/db/client';
 import { formatMoney, todayJakartaISO } from '@/lib/finance/money';
 import type { ExchangeRateRecord, PeriodGranularity, WalletRecord } from '@/types/finance';
 
-export function getExchangeRates(db: DatabaseSync = getDb()): ExchangeRateRecord[] {
-  const rows = db
-    .prepare('SELECT pair, base_currency, quote_currency, rate_micros, change_percent, updated_at FROM exchange_rates ORDER BY id ASC')
-    .all() as Array<Record<string, unknown>>;
+export async function getExchangeRates(db?: DbClient): Promise<ExchangeRateRecord[]> {
+  const database = db ?? (await getDb());
+  const rows = await database.all<Record<string, unknown>>(
+    'SELECT pair, base_currency, quote_currency, rate_micros, change_percent, updated_at FROM exchange_rates ORDER BY id ASC'
+  );
   return rows.map((r) => ({
     pair: String(r.pair),
     baseCurrency: String(r.base_currency),
@@ -18,12 +18,15 @@ export function getExchangeRates(db: DatabaseSync = getDb()): ExchangeRateRecord
   }));
 }
 
-export function getRateToIdr(currency: string, db: DatabaseSync = getDb()): number {
+export async function getRateToIdr(currency: string, db?: DbClient): Promise<number> {
   const code = currency.toUpperCase();
   if (code === 'IDR') return 1;
-  const row = db
-    .prepare('SELECT rate_micros FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?')
-    .get(code, 'IDR') as { rate_micros: number } | undefined;
+  const database = db ?? (await getDb());
+  const row = await database.get<{ rate_micros: number }>(
+    'SELECT rate_micros FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?',
+    code,
+    'IDR'
+  );
   return row ? Number(row.rate_micros) / 1_000_000 : 1;
 }
 
@@ -89,9 +92,10 @@ export function getPeriodRange(
   };
 }
 
-export function listWallets(workspaceId: number, db: DatabaseSync = getDb()): WalletRecord[] {
-  const rows = db
-    .prepare(`
+export async function listWallets(workspaceId: number, db?: DbClient): Promise<WalletRecord[]> {
+  const database = db ?? (await getDb());
+  const rows = await database.all<Record<string, unknown>>(
+    `
       SELECT w.*, f.name AS folder_name,
              cc.id AS cc_id, cc.credit_limit_minor, cc.billing_day, cc.due_day, cc.minimum_payment_minor
       FROM wallets w
@@ -99,30 +103,43 @@ export function listWallets(workspaceId: number, db: DatabaseSync = getDb()): Wa
       LEFT JOIN credit_cards cc ON cc.wallet_id = w.id
       WHERE w.workspace_id = ? AND w.is_active = 1
       ORDER BY w.include_in_total DESC, COALESCE(f.sort_order, 999) ASC, w.id ASC
-    `)
-    .all(workspaceId) as Array<Record<string, unknown>>;
+    `,
+    workspaceId
+  );
 
   const cutoff30 = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10);
 
-  return rows.map((w) => {
+  // Cache rates in one query for performance on remote Turso connections.
+  const rateRows = await database.all<{ base_currency: string; rate_micros: number }>(
+    `SELECT base_currency, rate_micros FROM exchange_rates WHERE quote_currency = 'IDR'`
+  );
+  const rateMap = new Map<string, number>();
+  for (const r of rateRows) {
+    rateMap.set(r.base_currency.toUpperCase(), Number(r.rate_micros) / 1_000_000);
+  }
+
+  const results: WalletRecord[] = [];
+  for (const w of rows) {
     const id = Number(w.id);
     const currency = String(w.currency_code);
     const currentMinor = Number(w.current_balance_minor);
-    const rateToIdr = getRateToIdr(currency, db);
+    const rateToIdr = currency.toUpperCase() === 'IDR' ? 1 : (rateMap.get(currency.toUpperCase()) ?? 1);
     const convertedIdrMinor = Math.round(currentMinor * rateToIdr);
 
-    const deltaRow = db
-      .prepare(`
-        SELECT transaction_type, transfer_direction, adjustment_direction, amount_minor
-        FROM transactions
-        WHERE wallet_id = ? AND deleted_at IS NULL AND substr(transaction_date, 1, 10) >= ?
-      `)
-      .all(id, cutoff30) as Array<{
+    const deltaRow = await database.all<{
       transaction_type: string;
       transfer_direction: string | null;
       adjustment_direction: string | null;
       amount_minor: number;
-    }>;
+    }>(
+      `
+        SELECT transaction_type, transfer_direction, adjustment_direction, amount_minor
+        FROM transactions
+        WHERE wallet_id = ? AND deleted_at IS NULL AND substr(transaction_date, 1, 10) >= ?
+      `,
+      id,
+      cutoff30
+    );
 
     let delta30dMinor = 0;
     for (const d of deltaRow) {
@@ -137,15 +154,16 @@ export function listWallets(workspaceId: number, db: DatabaseSync = getDb()): Wa
       }
     }
 
-    const histRows = db
-      .prepare(`
+    const histRows = await database.all<{ d: string; balance_minor: number }>(
+      `
         SELECT substr(recorded_at, 1, 10) AS d, balance_minor
         FROM wallet_balance_history
         WHERE wallet_id = ?
         ORDER BY recorded_at ASC
         LIMIT 14
-      `)
-      .all(id) as Array<{ d: string; balance_minor: number }>;
+      `,
+      id
+    );
 
     const sparkline =
       histRows.length >= 2
@@ -155,7 +173,7 @@ export function listWallets(workspaceId: number, db: DatabaseSync = getDb()): Wa
             { date: todayJakartaISO(), balanceMinor: currentMinor },
           ];
 
-    return {
+    results.push({
       id,
       workspaceId: Number(w.workspace_id),
       folderId: w.folder_id ? Number(w.folder_id) : null,
@@ -183,11 +201,15 @@ export function listWallets(workspaceId: number, db: DatabaseSync = getDb()): Wa
       sparkline,
       convertedIdrMinor,
       rateToIdr,
-    };
-  });
+    });
+  }
+  return results;
 }
 
-export function computeNetWorth(workspaceId: number, db: DatabaseSync = getDb()): {
+export async function computeNetWorth(
+  workspaceId: number,
+  db?: DbClient
+): Promise<{
   liquidAssetsMinor: number;
   investmentMinor: number;
   fixedAssetsMinor: number;
@@ -197,8 +219,9 @@ export function computeNetWorth(workspaceId: number, db: DatabaseSync = getDb())
   installmentLiabilityMinor: number;
   totalLiabilitiesMinor: number;
   netWorthMinor: number;
-} {
-  const wallets = listWallets(workspaceId, db);
+}> {
+  const database = db ?? (await getDb());
+  const wallets = await listWallets(workspaceId, database);
   let liquidAssetsMinor = 0;
   let creditCardLiabilityMinor = 0;
 
@@ -213,25 +236,29 @@ export function computeNetWorth(workspaceId: number, db: DatabaseSync = getDb())
   }
 
   // Non-wallet fixed assets only to prevent double-counting wallet balances.
-  const fixedRow = db
-    .prepare('SELECT COALESCE(SUM(current_value_minor), 0) AS total FROM assets WHERE workspace_id = ? AND wallet_id IS NULL')
-    .get(workspaceId) as { total: number };
-  const fixedAssetsMinor = Number(fixedRow.total);
+  const fixedRow = await database.get<{ total: number }>(
+    'SELECT COALESCE(SUM(current_value_minor), 0) AS total FROM assets WHERE workspace_id = ? AND wallet_id IS NULL',
+    workspaceId
+  );
+  const fixedAssetsMinor = Number(fixedRow?.total ?? 0);
 
-  const invRows = db
-    .prepare('SELECT quantity, current_price_minor FROM investment_holdings WHERE workspace_id = ?')
-    .all(workspaceId) as Array<{ quantity: number; current_price_minor: number }>;
+  const invRows = await database.all<{ quantity: number; current_price_minor: number }>(
+    'SELECT quantity, current_price_minor FROM investment_holdings WHERE workspace_id = ?',
+    workspaceId
+  );
   const investmentMinor = invRows.reduce((acc, r) => acc + Math.round(Number(r.quantity) * Number(r.current_price_minor)), 0);
 
-  const debtRow = db
-    .prepare("SELECT COALESCE(SUM(outstanding_amount_minor), 0) AS total FROM debts WHERE workspace_id = ? AND record_kind = 'debt' AND status != 'settled'")
-    .get(workspaceId) as { total: number };
-  const debtLiabilityMinor = Number(debtRow.total);
+  const debtRow = await database.get<{ total: number }>(
+    "SELECT COALESCE(SUM(outstanding_amount_minor), 0) AS total FROM debts WHERE workspace_id = ? AND record_kind = 'debt' AND status != 'settled'",
+    workspaceId
+  );
+  const debtLiabilityMinor = Number(debtRow?.total ?? 0);
 
-  const instRow = db
-    .prepare("SELECT COALESCE(SUM(installment_amount_minor * remaining_installments), 0) AS total FROM installments WHERE workspace_id = ? AND status = 'active'")
-    .get(workspaceId) as { total: number };
-  const installmentLiabilityMinor = Number(instRow.total);
+  const instRow = await database.get<{ total: number }>(
+    "SELECT COALESCE(SUM(installment_amount_minor * remaining_installments), 0) AS total FROM installments WHERE workspace_id = ? AND status = 'active'",
+    workspaceId
+  );
+  const installmentLiabilityMinor = Number(instRow?.total ?? 0);
 
   const totalAssetsMinor = liquidAssetsMinor + investmentMinor + fixedAssetsMinor;
   const totalLiabilitiesMinor = creditCardLiabilityMinor + debtLiabilityMinor + installmentLiabilityMinor;
@@ -249,32 +276,35 @@ export function computeNetWorth(workspaceId: number, db: DatabaseSync = getDb())
   };
 }
 
-export function getActivityStreakDays(workspaceId: number, db: DatabaseSync = getDb()): number {
-  const rows = db
-    .prepare(`
+export async function getActivityStreakDays(workspaceId: number, db?: DbClient): Promise<number> {
+  const database = db ?? (await getDb());
+  const rows = await database.all<{ d: string }>(
+    `
       SELECT DISTINCT substr(transaction_date, 1, 10) AS d
       FROM transactions
       WHERE workspace_id = ? AND deleted_at IS NULL
       ORDER BY d DESC
       LIMIT 60
-    `)
-    .all(workspaceId) as Array<{ d: string }>;
+    `,
+    workspaceId
+  );
   return rows.length;
 }
 
-export function getFinancialReport(
+export async function getFinancialReport(
   workspaceId: number,
   granularity: PeriodGranularity,
   monthKey?: string,
   customStart?: string,
   customEnd?: string,
-  db: DatabaseSync = getDb()
+  db?: DbClient
 ) {
+  const database = db ?? (await getDb());
   const range = getPeriodRange(granularity, monthKey, customStart, customEnd);
 
   // Strictly exclude transfer & balance_adjustment from consolidated income/expense.
-  const sumRow = db
-    .prepare(`
+  const sumRow = await database.get<{ income_minor: number; expense_minor: number; tx_count: number }>(
+    `
       SELECT
         COALESCE(SUM(CASE WHEN transaction_type = 'income' THEN amount_minor ELSE 0 END), 0) AS income_minor,
         COALESCE(SUM(CASE WHEN transaction_type = 'expense' THEN amount_minor ELSE 0 END), 0) AS expense_minor,
@@ -282,38 +312,45 @@ export function getFinancialReport(
       FROM transactions
       WHERE workspace_id = ? AND deleted_at IS NULL
         AND substr(transaction_date, 1, 10) BETWEEN ? AND ?
-    `)
-    .get(workspaceId, range.startDate, range.endDate) as { income_minor: number; expense_minor: number; tx_count: number };
+    `,
+    workspaceId,
+    range.startDate,
+    range.endDate
+  );
 
-  const prevRow = db
-    .prepare(`
+  const prevRow = await database.get<{ expense_minor: number }>(
+    `
       SELECT
         COALESCE(SUM(CASE WHEN transaction_type = 'expense' THEN amount_minor ELSE 0 END), 0) AS expense_minor
       FROM transactions
       WHERE workspace_id = ? AND deleted_at IS NULL
         AND substr(transaction_date, 1, 10) BETWEEN ? AND ?
-    `)
-    .get(workspaceId, range.prevStart, range.prevEnd) as { expense_minor: number };
+    `,
+    workspaceId,
+    range.prevStart,
+    range.prevEnd
+  );
 
-  const incomeMinor = Number(sumRow.income_minor);
-  const expenseMinor = Number(sumRow.expense_minor);
-  const prevExpenseMinor = Number(prevRow.expense_minor);
+  const incomeMinor = Number(sumRow?.income_minor ?? 0);
+  const expenseMinor = Number(sumRow?.expense_minor ?? 0);
+  const prevExpenseMinor = Number(prevRow?.expense_minor ?? 0);
   const netFlowMinor = incomeMinor - expenseMinor;
   const savingsRate = incomeMinor > 0 ? Math.round((netFlowMinor / incomeMinor) * 1000) / 10 : 0;
 
-  const budgetRow = db
-    .prepare(`
+  const budgetRow = await database.get<{ total_limit_minor: number }>(
+    `
       SELECT total_limit_minor FROM budgets
       WHERE workspace_id = ? AND status = 'active'
       ORDER BY start_date DESC LIMIT 1
-    `)
-    .get(workspaceId) as { total_limit_minor: number } | undefined;
+    `,
+    workspaceId
+  );
   const budgetLimitMinor = budgetRow ? Number(budgetRow.total_limit_minor) : 0;
   const budgetUsedPercent = budgetLimitMinor > 0 ? Math.round((expenseMinor / budgetLimitMinor) * 1000) / 10 : 0;
 
   // Category breakdown (expenses)
-  const catRows = db
-    .prepare(`
+  const catRows = await database.all<Record<string, unknown>>(
+    `
       SELECT
         COALESCE(c.id, 0) AS category_id,
         COALESCE(c.name, 'Uncategorized') AS category_name,
@@ -327,8 +364,11 @@ export function getFinancialReport(
         AND substr(t.transaction_date, 1, 10) BETWEEN ? AND ?
       GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'Uncategorized'), COALESCE(c.icon, 'category'), COALESCE(c.kind, 'need')
       ORDER BY total_minor DESC
-    `)
-    .all(workspaceId, range.startDate, range.endDate) as Array<Record<string, unknown>>;
+    `,
+    workspaceId,
+    range.startDate,
+    range.endDate
+  );
 
   const categories = catRows.map((c) => {
     const amountMinor = Number(c.total_minor);
@@ -348,8 +388,8 @@ export function getFinancialReport(
   const wantTotal = categories.filter((c) => c.kind !== 'need').reduce((a, b) => a + b.amountMinor, 0);
 
   // Daily cumulative series
-  const dailyRows = db
-    .prepare(`
+  const dailyRows = await database.all<{ day: string; expense_minor: number; income_minor: number }>(
+    `
       SELECT
         substr(transaction_date, 1, 10) AS day,
         SUM(CASE WHEN transaction_type = 'expense' THEN amount_minor ELSE 0 END) AS expense_minor,
@@ -359,8 +399,11 @@ export function getFinancialReport(
         AND substr(transaction_date, 1, 10) BETWEEN ? AND ?
       GROUP BY substr(transaction_date, 1, 10)
       ORDER BY day ASC
-    `)
-    .all(workspaceId, range.startDate, range.endDate) as Array<{ day: string; expense_minor: number; income_minor: number }>;
+    `,
+    workspaceId,
+    range.startDate,
+    range.endDate
+  );
 
   let cumExpense = 0;
   let cumIncome = 0;
@@ -377,8 +420,8 @@ export function getFinancialReport(
   });
 
   // Monthly comparison (all recorded months in workspace)
-  const monthlyRows = db
-    .prepare(`
+  const monthlyRows = await database.all<{ month: string; income_minor: number; expense_minor: number }>(
+    `
       SELECT
         substr(transaction_date, 1, 7) AS month,
         SUM(CASE WHEN transaction_type = 'income' THEN amount_minor ELSE 0 END) AS income_minor,
@@ -388,29 +431,38 @@ export function getFinancialReport(
       GROUP BY substr(transaction_date, 1, 7)
       ORDER BY month ASC
       LIMIT 12
-    `)
-    .all(workspaceId) as Array<{ month: string; income_minor: number; expense_minor: number }>;
+    `,
+    workspaceId
+  );
 
   // Upcoming scheduled bills (next 14 days from today or end of month)
-  const upcomingRows = db
-    .prepare(`
+  const upcomingRows = await database.all<{
+    id: number;
+    title: string;
+    amount_minor: number;
+    next_execution_date: string;
+    wallet_name: string;
+  }>(
+    `
       SELECT r.id, r.title, r.amount_minor, r.next_execution_date, w.name AS wallet_name
       FROM recurring_transactions r
       JOIN wallets w ON w.id = r.wallet_id
       WHERE r.workspace_id = ? AND r.status = 'active'
       ORDER BY r.next_execution_date ASC
       LIMIT 5
-    `)
-    .all(workspaceId) as Array<{ id: number; title: string; amount_minor: number; next_execution_date: string; wallet_name: string }>;
+    `,
+    workspaceId
+  );
 
   const forecastBillsMinor = upcomingRows.reduce((acc, r) => acc + Number(r.amount_minor), 0);
   const projectedTotalMinor = expenseMinor + forecastBillsMinor;
 
   // Emergency fund coverage from actual goals & monthly expense
-  const efRow = db
-    .prepare("SELECT COALESCE(SUM(current_amount_minor), 0) AS saved FROM savings_goals WHERE workspace_id = ? AND goal_type = 'emergency_fund' AND status = 'active'")
-    .get(workspaceId) as { saved: number };
-  const efSavedMinor = Number(efRow.saved);
+  const efRow = await database.get<{ saved: number }>(
+    "SELECT COALESCE(SUM(current_amount_minor), 0) AS saved FROM savings_goals WHERE workspace_id = ? AND goal_type = 'emergency_fund' AND status = 'active'",
+    workspaceId
+  );
+  const efSavedMinor = Number(efRow?.saved ?? 0);
   const monthlyBase = expenseMinor > 0 ? expenseMinor : prevExpenseMinor > 0 ? prevExpenseMinor : 5_000_000_00;
   const emergencyMonths = Math.round((efSavedMinor / monthlyBase) * 10) / 10;
 
@@ -458,7 +510,7 @@ export function getFinancialReport(
   }
 
   // Wallet breakdown
-  const walletBreakdown = listWallets(workspaceId, db).map((w) => ({
+  const walletBreakdown = (await listWallets(workspaceId, database)).map((w) => ({
     id: w.id,
     name: w.name,
     walletType: w.walletType,
@@ -469,9 +521,11 @@ export function getFinancialReport(
   }));
 
   const periodKey = granularity === 'month' && monthKey ? monthKey : range.startDate.slice(0, 7);
-  const noteRow = db
-    .prepare('SELECT content, updated_at FROM evaluation_notes WHERE workspace_id = ? AND period_key = ?')
-    .get(workspaceId, periodKey) as { content: string; updated_at: string } | undefined;
+  const noteRow = await database.get<{ content: string; updated_at: string }>(
+    'SELECT content, updated_at FROM evaluation_notes WHERE workspace_id = ? AND period_key = ?',
+    workspaceId,
+    periodKey
+  );
 
   return {
     range,
@@ -480,7 +534,7 @@ export function getFinancialReport(
     prevExpenseMinor,
     netFlowMinor,
     savingsRate,
-    transactionCount: Number(sumRow.tx_count),
+    transactionCount: Number(sumRow?.tx_count ?? 0),
     budgetLimitMinor,
     budgetUsedPercent,
     budgetRemainingMinor: Math.max(0, budgetLimitMinor - expenseMinor),
@@ -510,7 +564,7 @@ export function getFinancialReport(
     })),
     insights,
     walletBreakdown,
-    netWorth: computeNetWorth(workspaceId, db),
+    netWorth: await computeNetWorth(workspaceId, database),
     evaluationNote: noteRow ? { periodKey, content: noteRow.content, updatedAt: noteRow.updated_at } : { periodKey, content: '', updatedAt: '' },
   };
 }

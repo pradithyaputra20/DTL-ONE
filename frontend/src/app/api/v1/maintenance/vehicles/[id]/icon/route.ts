@@ -13,17 +13,15 @@ const ALLOWED_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const MAX_ICON_BYTES = 2 * 1024 * 1024;
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid vehicle ID.', 400);
 
-  const db = getDb();
-  const v = db
-    .prepare('SELECT icon_type, icon_value FROM vehicles WHERE id = ? AND workspace_id = ?')
-    .get(id, auth.workspaceId) as { icon_type: string; icon_value: string } | undefined;
+  const db = await getDb();
+  const v = await db.get('SELECT icon_type, icon_value FROM vehicles WHERE id = ? AND workspace_id = ?', id, auth.workspaceId) as { icon_type: string; icon_value: string } | undefined;
   if (!v || v.icon_type !== 'upload') return fail('Custom vehicle icon not found.', 404);
 
   const safeName = path.basename(v.icon_value);
@@ -44,17 +42,15 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
 }
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid vehicle ID.', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT id FROM vehicles WHERE id = ? AND workspace_id = ?')
-    .get(id, auth.workspaceId);
+  const db = await getDb();
+  const existing = await db.get('SELECT id FROM vehicles WHERE id = ? AND workspace_id = ?', id, auth.workspaceId);
   if (!existing) return fail('Vehicle not found.', 404);
 
   const form = await req.formData().catch(() => null);
@@ -76,9 +72,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
   const fullPath = path.join(dir, storedName);
   fs.writeFileSync(fullPath, Buffer.from(await file.arrayBuffer()));
 
-  db.prepare(
-    "UPDATE vehicles SET icon_type = 'upload', icon_value = ?, updated_at = ? WHERE id = ? AND workspace_id = ?"
-  ).run(storedName, new Date().toISOString(), id, auth.workspaceId);
+  await db.run("UPDATE vehicles SET icon_type = 'upload', icon_value = ?, updated_at = ? WHERE id = ? AND workspace_id = ?", storedName, new Date().toISOString(), id, auth.workspaceId);
 
   return ok(
     { iconType: 'upload', iconValue: storedName, iconUrl: `/api/v1/maintenance/vehicles/${id}/icon` },

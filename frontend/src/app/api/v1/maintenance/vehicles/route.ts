@@ -8,11 +8,11 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const search = req.nextUrl.searchParams.get('search')?.trim().toLowerCase() ?? '';
-  const db = getDb();
+  const db = await getDb();
 
   const params: Array<string | number> = [auth.workspaceId];
   let where = 'v.workspace_id = ?';
@@ -23,8 +23,7 @@ export async function GET(req: NextRequest) {
     params.push(q, q, q, q);
   }
 
-  const rows = db
-    .prepare(`
+  const rows = await db.all(`
       SELECT v.*,
              COUNT(DISTINCT t.id) AS total_maintenance_count,
              COALESCE(SUM(mi.quantity), 0) AS total_quantity_used
@@ -34,14 +33,13 @@ export async function GET(req: NextRequest) {
       WHERE ${where}
       GROUP BY v.id
       ORDER BY v.plate_number ASC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `, ...params) as Array<Record<string, unknown>>;
 
   return ok(rows.map((r) => mapVehicleRow(r)));
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -64,18 +62,15 @@ export async function POST(req: NextRequest) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(kirDueDate)) return fail('Valid KIR due date is required.', 400);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(stnkDueDate)) return fail('Valid STNK due date is required.', 400);
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
-  const res = db
-    .prepare(`
+  const res = await db.run(`
       INSERT INTO vehicles (
         public_id, workspace_id, plate_number, name, vehicle_type, specification,
         driver, icon_type, icon_value, kir_due_date, stnk_due_date, reminder_days_json,
         description, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      randomUUID(),
+    `, randomUUID(),
       auth.workspaceId,
       plateNumber,
       name,
@@ -89,12 +84,9 @@ export async function POST(req: NextRequest) {
       JSON.stringify(reminderDays),
       description,
       now,
-      now
-    );
+      now);
 
-  const created = db
-    .prepare('SELECT *, 0 AS total_maintenance_count, 0 AS total_quantity_used FROM vehicles WHERE id = ?')
-    .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+  const created = await db.get('SELECT *, 0 AS total_maintenance_count, 0 AS total_quantity_used FROM vehicles WHERE id = ?', Number(res.lastInsertRowid)) as Record<string, unknown>;
 
   return ok(mapVehicleRow(created), 'Vehicle registered', 201);
 }

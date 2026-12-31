@@ -86,20 +86,18 @@ async function persistReceipt(
   fs.writeFileSync(fullPath, bytes);
 
   const safeOriginal = path.basename(file.name || `receipt${ext}`).slice(0, 120);
-  const db = getDb();
-  const res = db
-    .prepare(`
+  const db = await getDb();
+  const res = await db.run(`
       INSERT INTO transaction_attachments (
         transaction_id, stored_filename, original_filename, mime_type, file_size, uploaded_by, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(transactionId, storedFilename, safeOriginal, mime, bytes.length, userId, new Date().toISOString());
+    `, transactionId, storedFilename, safeOriginal, mime, bytes.length, userId, new Date().toISOString());
 
   return { attachmentId: Number(res.lastInsertRowid), attachmentFilename: safeOriginal };
 }
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const sp = req.nextUrl.searchParams;
@@ -171,20 +169,17 @@ export async function GET(req: NextRequest) {
   else if (sort === 'amount_asc') orderBy = 't.amount_minor ASC, t.id ASC';
 
   const whereClause = conditions.join(' AND ');
-  const db = getDb();
+  const db = await getDb();
 
-  const totalRow = db
-    .prepare(`
+  const totalRow = await db.get(`
       SELECT COUNT(*) AS cnt
       FROM transactions t
       JOIN wallets w ON w.id = t.wallet_id
       LEFT JOIN transaction_categories c ON c.id = t.category_id
       WHERE ${whereClause}
-    `)
-    .get(...params) as { cnt: number };
+    `, ...params) as { cnt: number };
 
-  const rows = db
-    .prepare(`
+  const rows = await db.all(`
       SELECT
         t.*,
         w.name AS wallet_name,
@@ -201,21 +196,18 @@ export async function GET(req: NextRequest) {
       WHERE ${whereClause}
       ORDER BY ${orderBy}
       LIMIT ?
-    `)
-    .all(...params, limit) as Array<Record<string, unknown>>;
+    `, ...params, limit) as Array<Record<string, unknown>>;
 
   const tagsByTx = new Map<number, string[]>();
   if (rows.length > 0) {
     const ids = rows.map((r) => Number(r.id));
     const ph = ids.map(() => '?').join(',');
-    const tagRows = db
-      .prepare(`
+    const tagRows = await db.all(`
         SELECT r.transaction_id, tg.name
         FROM transaction_tag_relations r
         JOIN transaction_tags tg ON tg.id = r.tag_id
         WHERE r.transaction_id IN (${ph})
-      `)
-      .all(...ids) as Array<{ transaction_id: number; name: string }>;
+      `, ...ids) as Array<{ transaction_id: number; name: string }>;
     for (const tr of tagRows) {
       const list = tagsByTx.get(Number(tr.transaction_id)) ?? [];
       list.push(tr.name);
@@ -259,7 +251,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const contentType = req.headers.get('content-type') ?? '';
@@ -318,7 +310,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const db = getDb();
+    const db = await getDb();
 
     if (rawType === 'transfer') {
       const destinationWalletId = Number(fields.destinationWalletId);
@@ -332,7 +324,7 @@ export async function POST(req: NextRequest) {
         ? Number(fields.fee)
         : 0;
 
-      const result = createTransfer({
+      const result = await createTransfer({
         workspaceId: auth.workspaceId,
         userId: auth.user.id,
         sourceWalletId: walletId,
@@ -365,7 +357,7 @@ export async function POST(req: NextRequest) {
         return fail('Balance adjustment requires a reason', 400);
       }
 
-      const result = createBalanceAdjustment({
+      const result = await createBalanceAdjustment({
         workspaceId: auth.workspaceId,
         userId: auth.user.id,
         walletId,
@@ -392,9 +384,7 @@ export async function POST(req: NextRequest) {
       if (!Number.isInteger(parsedCat) || parsedCat <= 0) {
         return fail('Invalid categoryId', 400);
       }
-      const catRow = db
-        .prepare('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-        .get(parsedCat, auth.workspaceId);
+      const catRow = await db.get('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?', parsedCat, auth.workspaceId);
       if (!catRow) {
         return fail('Category not found in this workspace', 404);
       }
@@ -402,7 +392,7 @@ export async function POST(req: NextRequest) {
     }
 
     const tags = parseTags(fields.tags);
-    const result = createTransaction({
+    const result = await createTransaction({
       workspaceId: auth.workspaceId,
       userId: auth.user.id,
       walletId,

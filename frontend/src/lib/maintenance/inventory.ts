@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '@/lib/db/client';
 import type {
   DeadlineInfo,
   DeadlineStatus,
@@ -175,26 +175,26 @@ export function mapVehicleRow(row: Record<string, unknown>, today = todayJakarta
   };
 }
 
-function generateTransactionCode(
-  db: DatabaseSync,
+async function generateTransactionCode(
+  db: DbClient,
   workspaceId: number,
   type: 'stock_in' | 'stock_out',
   dateIso: string
-): string {
+): Promise<string> {
   const prefix = type === 'stock_in' ? 'MTX-IN' : 'MTX-OUT';
   const ym = dateIso.slice(0, 7).replace('-', '');
   const likePattern = `${prefix}-${ym}-%`;
-  const row = db
-    .prepare(
-      'SELECT COUNT(*) AS cnt FROM maintenance_transactions WHERE workspace_id = ? AND transaction_code LIKE ?'
-    )
-    .get(workspaceId, likePattern) as { cnt: number };
+  const row = await db.get<{ cnt: number }>(
+    'SELECT COUNT(*) AS cnt FROM maintenance_transactions WHERE workspace_id = ? AND transaction_code LIKE ?',
+    workspaceId,
+    likePattern
+  );
   const seq = Number(row?.cnt ?? 0) + 1;
   return `${prefix}-${ym}-${String(seq).padStart(3, '0')}`;
 }
 
-export function listMaintenanceTransactions(
-  db: DatabaseSync,
+export async function listMaintenanceTransactions(
+  db: DbClient,
   workspaceId: number,
   filters: {
     search?: string;
@@ -206,7 +206,7 @@ export function listMaintenanceTransactions(
     limit?: number;
     offset?: number;
   } = {}
-): { transactions: MaintenanceTransactionRecord[]; total: number } {
+): Promise<{ transactions: MaintenanceTransactionRecord[]; total: number }> {
   const where: string[] = ['t.workspace_id = ?'];
   const params: Array<string | number> = [workspaceId];
 
@@ -251,25 +251,27 @@ export function listMaintenanceTransactions(
   }
 
   const whereSql = where.join(' AND ');
-  const countRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM maintenance_transactions t LEFT JOIN vehicles v ON v.id = t.vehicle_id WHERE ${whereSql}`
-    )
-    .get(...params) as { cnt: number };
+  const countRow = await db.get<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt FROM maintenance_transactions t LEFT JOIN vehicles v ON v.id = t.vehicle_id WHERE ${whereSql}`,
+    ...params
+  );
 
   const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
   const offset = Math.max(filters.offset ?? 0, 0);
 
-  const txRows = db
-    .prepare(`
+  const txRows = await db.all<Record<string, unknown>>(
+    `
       SELECT t.*, v.plate_number, v.name AS vehicle_name
       FROM maintenance_transactions t
       LEFT JOIN vehicles v ON v.id = t.vehicle_id
       WHERE ${whereSql}
       ORDER BY t.transaction_date DESC, t.transaction_time DESC, t.id DESC
       LIMIT ? OFFSET ?
-    `)
-    .all(...params, limit, offset) as Array<Record<string, unknown>>;
+    `,
+    ...params,
+    limit,
+    offset
+  );
 
   if (txRows.length === 0) {
     return { transactions: [], total: Number(countRow?.cnt ?? 0) };
@@ -278,21 +280,23 @@ export function listMaintenanceTransactions(
   const txIds = txRows.map((r) => Number(r.id));
   const placeholders = txIds.map(() => '?').join(',');
 
-  const itemRows = db
-    .prepare(`
+  const itemRows = await db.all<Record<string, unknown>>(
+    `
       SELECT * FROM maintenance_transaction_items
       WHERE transaction_id IN (${placeholders})
       ORDER BY id ASC
-    `)
-    .all(...txIds) as Array<Record<string, unknown>>;
+    `,
+    ...txIds
+  );
 
-  const attRows = db
-    .prepare(`
+  const attRows = await db.all<Record<string, unknown>>(
+    `
       SELECT * FROM maintenance_attachments
       WHERE transaction_id IN (${placeholders})
       ORDER BY id ASC
-    `)
-    .all(...txIds) as Array<Record<string, unknown>>;
+    `,
+    ...txIds
+  );
 
   const itemsByTx = new Map<number, MaintenanceTransactionItemRecord[]>();
   for (const r of itemRows) {
@@ -351,27 +355,31 @@ export function listMaintenanceTransactions(
   return { transactions, total: Number(countRow?.cnt ?? 0) };
 }
 
-export function getMaintenanceTransactionById(
-  db: DatabaseSync,
+export async function getMaintenanceTransactionById(
+  db: DbClient,
   workspaceId: number,
   txId: number
-): MaintenanceTransactionRecord | null {
-  const row = db
-    .prepare(`
+): Promise<MaintenanceTransactionRecord | null> {
+  const row = await db.get<Record<string, unknown>>(
+    `
       SELECT t.*, v.plate_number, v.name AS vehicle_name
       FROM maintenance_transactions t
       LEFT JOIN vehicles v ON v.id = t.vehicle_id
       WHERE t.workspace_id = ? AND t.id = ?
-    `)
-    .get(workspaceId, txId) as Record<string, unknown> | undefined;
+    `,
+    workspaceId,
+    txId
+  );
   if (!row) return null;
 
-  const itemRows = db
-    .prepare('SELECT * FROM maintenance_transaction_items WHERE transaction_id = ? ORDER BY id ASC')
-    .all(txId) as Array<Record<string, unknown>>;
-  const attRows = db
-    .prepare('SELECT * FROM maintenance_attachments WHERE transaction_id = ? ORDER BY id ASC')
-    .all(txId) as Array<Record<string, unknown>>;
+  const itemRows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM maintenance_transaction_items WHERE transaction_id = ? ORDER BY id ASC',
+    txId
+  );
+  const attRows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM maintenance_attachments WHERE transaction_id = ? ORDER BY id ASC',
+    txId
+  );
 
   return {
     id: txId,
@@ -426,7 +434,7 @@ export interface StockInParams {
   } | null;
 }
 
-export function recordStockIn(db: DatabaseSync, params: StockInParams): MaintenanceTransactionRecord {
+export async function recordStockIn(db: DbClient, params: StockInParams): Promise<MaintenanceTransactionRecord> {
   const qty = roundQty(params.quantity);
   if (!Number.isFinite(qty) || qty <= 0) {
     throw new MaintenanceError('Quantity must be greater than zero.', 422);
@@ -435,22 +443,26 @@ export function recordStockIn(db: DatabaseSync, params: StockInParams): Maintena
     throw new MaintenanceError('Valid transaction date (YYYY-MM-DD) is required.', 422);
   }
   const time = /^\d{2}:\d{2}/.test(params.time) ? params.time.slice(0, 5) : '09:00';
-
   const now = new Date().toISOString();
-  let createdTxId = 0;
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const sp = db
-      .prepare(`
+  const createdTxId = await db.transaction(async (tx) => {
+    const sp = await tx.get<{
+      id: number;
+      category_id: number;
+      name: string;
+      unit: string;
+      current_stock: number;
+      category_name: string;
+    }>(
+      `
         SELECT s.id, s.category_id, s.name, s.unit, s.current_stock, c.name AS category_name
         FROM spareparts s
         JOIN maintenance_categories c ON c.id = s.category_id
         WHERE s.id = ? AND s.workspace_id = ?
-      `)
-      .get(params.sparepartId, params.workspaceId) as
-      | { id: number; category_id: number; name: string; unit: string; current_stock: number; category_name: string }
-      | undefined;
+      `,
+      params.sparepartId,
+      params.workspaceId
+    );
 
     if (!sp) {
       throw new MaintenanceError('Sparepart not found in this workspace.', 404);
@@ -459,49 +471,54 @@ export function recordStockIn(db: DatabaseSync, params: StockInParams): Maintena
       throw new MaintenanceError('Selected sparepart does not belong to the chosen category.', 422);
     }
 
-    const code = generateTransactionCode(db, params.workspaceId, 'stock_in', params.date);
-    const txRes = db
-      .prepare(`
+    const code = await generateTransactionCode(tx, params.workspaceId, 'stock_in', params.date);
+    const txRes = await tx.run(
+      `
         INSERT INTO maintenance_transactions (
           public_id, transaction_code, workspace_id, user_id, type,
           vehicle_id, driver_name, transaction_date, transaction_time, description,
           created_at, updated_at
         ) VALUES (?, ?, ?, ?, 'stock_in', NULL, NULL, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        randomUUID(),
-        code,
-        params.workspaceId,
-        params.userId,
-        params.date,
-        time,
-        params.description?.trim() || null,
-        now,
-        now
-      );
-    createdTxId = Number(txRes.lastInsertRowid);
-
-    db.prepare(`
-      INSERT INTO maintenance_transaction_items (
-        transaction_id, sparepart_id, category_id, quantity, unit,
-        sparepart_name_snapshot, category_name_snapshot
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(createdTxId, sp.id, sp.category_id, qty, sp.unit, sp.name, sp.category_name);
-
-    const nextStock = roundQty(Number(sp.current_stock) + qty);
-    db.prepare('UPDATE spareparts SET current_stock = ?, updated_at = ? WHERE id = ?').run(
-      nextStock,
+      `,
+      randomUUID(),
+      code,
+      params.workspaceId,
+      params.userId,
+      params.date,
+      time,
+      params.description?.trim() || null,
       now,
-      sp.id
+      now
+    );
+    const newId = Number(txRes.lastInsertRowid);
+
+    await tx.run(
+      `
+        INSERT INTO maintenance_transaction_items (
+          transaction_id, sparepart_id, category_id, quantity, unit,
+          sparepart_name_snapshot, category_name_snapshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `,
+      newId,
+      sp.id,
+      sp.category_id,
+      qty,
+      sp.unit,
+      sp.name,
+      sp.category_name
     );
 
+    const nextStock = roundQty(Number(sp.current_stock) + qty);
+    await tx.run('UPDATE spareparts SET current_stock = ?, updated_at = ? WHERE id = ?', nextStock, now, sp.id);
+
     if (params.attachment) {
-      db.prepare(`
-        INSERT INTO maintenance_attachments (
-          transaction_id, file_name, stored_path, mime_type, file_size, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
-      `).run(
-        createdTxId,
+      await tx.run(
+        `
+          INSERT INTO maintenance_attachments (
+            transaction_id, file_name, stored_path, mime_type, file_size, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        newId,
         params.attachment.fileName,
         params.attachment.storedPath,
         params.attachment.mimeType,
@@ -510,13 +527,10 @@ export function recordStockIn(db: DatabaseSync, params: StockInParams): Maintena
       );
     }
 
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+    return newId;
+  });
 
-  const created = getMaintenanceTransactionById(db, params.workspaceId, createdTxId);
+  const created = await getMaintenanceTransactionById(db, params.workspaceId, createdTxId);
   if (!created) {
     throw new MaintenanceError('Failed to load created Stock In transaction.', 500);
   }
@@ -546,7 +560,7 @@ export interface StockOutParams {
   } | null;
 }
 
-export function recordStockOut(db: DatabaseSync, params: StockOutParams): MaintenanceTransactionRecord {
+export async function recordStockOut(db: DbClient, params: StockOutParams): Promise<MaintenanceTransactionRecord> {
   if (!Array.isArray(params.items) || params.items.length === 0) {
     throw new MaintenanceError('Add at least one sparepart item for Stock Out.', 422);
   }
@@ -558,15 +572,14 @@ export function recordStockOut(db: DatabaseSync, params: StockOutParams): Mainte
     throw new MaintenanceError('Driver name is required for Stock Out.', 422);
   }
   const time = /^\d{2}:\d{2}/.test(params.time) ? params.time.slice(0, 5) : '09:00';
-
   const now = new Date().toISOString();
-  let createdTxId = 0;
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const vehicle = db
-      .prepare('SELECT id, plate_number, driver FROM vehicles WHERE id = ? AND workspace_id = ?')
-      .get(params.vehicleId, params.workspaceId) as { id: number; plate_number: string; driver: string } | undefined;
+  const createdTxId = await db.transaction(async (tx) => {
+    const vehicle = await tx.get<{ id: number; plate_number: string; driver: string }>(
+      'SELECT id, plate_number, driver FROM vehicles WHERE id = ? AND workspace_id = ?',
+      params.vehicleId,
+      params.workspaceId
+    );
 
     if (!vehicle) {
       throw new MaintenanceError('Selected vehicle was not found in this workspace.', 404);
@@ -591,16 +604,23 @@ export function recordStockOut(db: DatabaseSync, params: StockOutParams): Mainte
         throw new MaintenanceError(`Row ${i + 1}: quantity must be greater than zero.`, 422);
       }
 
-      const sp = db
-        .prepare(`
+      const sp = await tx.get<{
+        id: number;
+        category_id: number;
+        name: string;
+        unit: string;
+        current_stock: number;
+        category_name: string;
+      }>(
+        `
           SELECT s.id, s.category_id, s.name, s.unit, s.current_stock, c.name AS category_name
           FROM spareparts s
           JOIN maintenance_categories c ON c.id = s.category_id
           WHERE s.id = ? AND s.workspace_id = ?
-        `)
-        .get(item.sparepartId, params.workspaceId) as
-        | { id: number; category_id: number; name: string; unit: string; current_stock: number; category_name: string }
-        | undefined;
+        `,
+        item.sparepartId,
+        params.workspaceId
+      );
 
       if (!sp) {
         throw new MaintenanceError(`Row ${i + 1}: sparepart not found.`, 404);
@@ -635,55 +655,61 @@ export function recordStockOut(db: DatabaseSync, params: StockOutParams): Mainte
       }
     }
 
-    const code = generateTransactionCode(db, params.workspaceId, 'stock_out', params.date);
-    const txRes = db
-      .prepare(`
+    const code = await generateTransactionCode(tx, params.workspaceId, 'stock_out', params.date);
+    const txRes = await tx.run(
+      `
         INSERT INTO maintenance_transactions (
           public_id, transaction_code, workspace_id, user_id, type,
           vehicle_id, driver_name, transaction_date, transaction_time, description,
           created_at, updated_at
         ) VALUES (?, ?, ?, ?, 'stock_out', ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        randomUUID(),
-        code,
-        params.workspaceId,
-        params.userId,
-        vehicle.id,
-        driverName,
-        params.date,
-        time,
-        params.description?.trim() || null,
-        now,
-        now
-      );
-    createdTxId = Number(txRes.lastInsertRowid);
-
-    const insertItem = db.prepare(`
-      INSERT INTO maintenance_transaction_items (
-        transaction_id, sparepart_id, category_id, quantity, unit,
-        sparepart_name_snapshot, category_name_snapshot
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
+      `,
+      randomUUID(),
+      code,
+      params.workspaceId,
+      params.userId,
+      vehicle.id,
+      driverName,
+      params.date,
+      time,
+      params.description?.trim() || null,
+      now,
+      now
+    );
+    const newId = Number(txRes.lastInsertRowid);
 
     for (const it of resolvedItems) {
-      insertItem.run(createdTxId, it.sparepartId, it.categoryId, it.quantity, it.unit, it.name, it.categoryName);
+      await tx.run(
+        `
+          INSERT INTO maintenance_transaction_items (
+            transaction_id, sparepart_id, category_id, quantity, unit,
+            sparepart_name_snapshot, category_name_snapshot
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `,
+        newId,
+        it.sparepartId,
+        it.categoryId,
+        it.quantity,
+        it.unit,
+        it.name,
+        it.categoryName
+      );
     }
 
-    const updateStock = db.prepare('UPDATE spareparts SET current_stock = ?, updated_at = ? WHERE id = ?');
     for (const [spId, neededQty] of requiredTotals.entries()) {
       const itemMeta = resolvedItems.find((x) => x.sparepartId === spId)!;
       const nextStock = roundQty(itemMeta.availableStock - neededQty);
-      updateStock.run(nextStock, now, spId);
+      await tx.run('UPDATE spareparts SET current_stock = ?, updated_at = ? WHERE id = ?', nextStock, now, spId);
     }
 
     if (params.attachment) {
-      db.prepare(`
-        INSERT INTO maintenance_attachments (
-          transaction_id, file_name, stored_path, mime_type, file_size, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
-      `).run(
-        createdTxId,
+      await tx.run(
+        `
+          INSERT INTO maintenance_attachments (
+            transaction_id, file_name, stored_path, mime_type, file_size, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        newId,
         params.attachment.fileName,
         params.attachment.storedPath,
         params.attachment.mimeType,
@@ -692,29 +718,27 @@ export function recordStockOut(db: DatabaseSync, params: StockOutParams): Mainte
       );
     }
 
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+    return newId;
+  });
 
-  const created = getMaintenanceTransactionById(db, params.workspaceId, createdTxId);
+  const created = await getMaintenanceTransactionById(db, params.workspaceId, createdTxId);
   if (!created) {
     throw new MaintenanceError('Failed to load created Stock Out transaction.', 500);
   }
   return created;
 }
 
-export function getVehicleCalendarEvents(
-  db: DatabaseSync,
+export async function getVehicleCalendarEvents(
+  db: DbClient,
   workspaceId: number,
   startDate: string,
   endDate: string,
   today = todayJakartaDate()
-): VehicleCalendarEvent[] {
-  const rows = db
-    .prepare('SELECT * FROM vehicles WHERE workspace_id = ? ORDER BY plate_number ASC')
-    .all(workspaceId) as Array<Record<string, unknown>>;
+): Promise<VehicleCalendarEvent[]> {
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM vehicles WHERE workspace_id = ? ORDER BY plate_number ASC',
+    workspaceId
+  );
 
   const events: VehicleCalendarEvent[] = [];
   for (const row of rows) {
@@ -770,37 +794,44 @@ export function getVehicleCalendarEvents(
   return events.sort((a, b) => a.date.localeCompare(b.date) || a.plateNumber.localeCompare(b.plateNumber));
 }
 
-export function getMaintenanceDashboard(db: DatabaseSync, workspaceId: number): MaintenanceDashboardData {
-  const catRows = db
-    .prepare('SELECT * FROM maintenance_categories WHERE workspace_id = ? ORDER BY name ASC')
-    .all(workspaceId) as Array<Record<string, unknown>>;
+export async function getMaintenanceDashboard(
+  db: DbClient,
+  workspaceId: number
+): Promise<MaintenanceDashboardData> {
+  const catRows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM maintenance_categories WHERE workspace_id = ? ORDER BY name ASC',
+    workspaceId
+  );
 
-  const spRows = db
-    .prepare(`
+  const spRows = await db.all<Record<string, unknown>>(
+    `
       SELECT s.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
       FROM spareparts s
       JOIN maintenance_categories c ON c.id = s.category_id
       WHERE s.workspace_id = ?
       ORDER BY s.name ASC
-    `)
-    .all(workspaceId) as Array<Record<string, unknown>>;
+    `,
+    workspaceId
+  );
 
   const spareparts = spRows.map(mapSparepartRow);
   const lowStockItems = spareparts.filter((s) => s.status !== 'normal');
 
-  const txCounts = db
-    .prepare(`
+  const txCounts = await db.get<{ in_cnt: number; out_cnt: number }>(
+    `
       SELECT
         COALESCE(SUM(CASE WHEN type = 'stock_in' THEN 1 ELSE 0 END), 0) AS in_cnt,
         COALESCE(SUM(CASE WHEN type = 'stock_out' THEN 1 ELSE 0 END), 0) AS out_cnt
       FROM maintenance_transactions
       WHERE workspace_id = ?
-    `)
-    .get(workspaceId) as { in_cnt: number; out_cnt: number };
+    `,
+    workspaceId
+  );
 
-  const vehicleCount = db
-    .prepare('SELECT COUNT(*) AS cnt FROM vehicles WHERE workspace_id = ?')
-    .get(workspaceId) as { cnt: number };
+  const vehicleCount = await db.get<{ cnt: number }>(
+    'SELECT COUNT(*) AS cnt FROM vehicles WHERE workspace_id = ?',
+    workspaceId
+  );
 
   const categoriesOverview = catRows.map((c) => {
     const cid = Number(c.id);
@@ -823,14 +854,10 @@ export function getMaintenanceDashboard(db: DatabaseSync, workspaceId: number): 
     };
   });
 
-  const { transactions: recentTransactions } = listMaintenanceTransactions(db, workspaceId, { limit: 8 });
+  const { transactions: recentTransactions } = await listMaintenanceTransactions(db, workspaceId, { limit: 8 });
   const today = todayJakartaDate();
-  const upcomingDeadlines = getVehicleCalendarEvents(
-    db,
-    workspaceId,
-    shiftDateISO(today, -30),
-    shiftDateISO(today, 60),
-    today
+  const upcomingDeadlines = (
+    await getVehicleCalendarEvents(db, workspaceId, shiftDateISO(today, -30), shiftDateISO(today, 60), today)
   ).filter((e) => e.eventType === 'kir_due' || e.eventType === 'stnk_due');
 
   return {
@@ -851,8 +878,8 @@ export function getMaintenanceDashboard(db: DatabaseSync, workspaceId: number): 
   };
 }
 
-export function getMaintenanceReport(
-  db: DatabaseSync,
+export async function getMaintenanceReport(
+  db: DbClient,
   workspaceId: number,
   options: {
     granularity?: 'daily' | 'weekly' | 'monthly' | 'custom';
@@ -861,7 +888,7 @@ export function getMaintenanceReport(
     type?: string;
     vehicleId?: number;
   }
-): MaintenanceReportData {
+): Promise<MaintenanceReportData> {
   const today = todayJakartaDate();
   const granularity = options.granularity ?? 'monthly';
   let startDate = options.startDate?.slice(0, 10) ?? '';
@@ -894,8 +921,8 @@ export function getMaintenanceReport(
 
   const whereSql = where.join(' AND ');
 
-  const summaryRow = db
-    .prepare(`
+  const summaryRow = await db.get<{ in_qty: number; out_qty: number; in_tx: number; out_tx: number }>(
+    `
       SELECT
         COALESCE(SUM(CASE WHEN t.type = 'stock_in' THEN i.quantity ELSE 0 END), 0) AS in_qty,
         COALESCE(SUM(CASE WHEN t.type = 'stock_out' THEN i.quantity ELSE 0 END), 0) AS out_qty,
@@ -904,23 +931,25 @@ export function getMaintenanceReport(
       FROM maintenance_transactions t
       JOIN maintenance_transaction_items i ON i.transaction_id = t.id
       WHERE ${whereSql}
-    `)
-    .get(...params) as { in_qty: number; out_qty: number; in_tx: number; out_tx: number };
+    `,
+    ...params
+  );
 
-  const spRows = db
-    .prepare(`
+  const spRows = await db.all<Record<string, unknown>>(
+    `
       SELECT s.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
       FROM spareparts s
       JOIN maintenance_categories c ON c.id = s.category_id
       WHERE s.workspace_id = ?
       ORDER BY s.current_stock ASC
-    `)
-    .all(workspaceId) as Array<Record<string, unknown>>;
+    `,
+    workspaceId
+  );
   const spareparts = spRows.map(mapSparepartRow);
   const lowStockSpareparts = spareparts.filter((s) => s.status !== 'normal');
 
-  const topUsedRows = db
-    .prepare(`
+  const topUsedRows = await db.all<Record<string, unknown>>(
+    `
       SELECT
         i.sparepart_id,
         i.sparepart_name_snapshot AS sparepart_name,
@@ -934,11 +963,12 @@ export function getMaintenanceReport(
       GROUP BY i.sparepart_id, i.sparepart_name_snapshot, i.category_name_snapshot, i.unit
       ORDER BY total_out_qty DESC
       LIMIT 10
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `,
+    ...params
+  );
 
-  const vehicleUsageRows = db
-    .prepare(`
+  const vehicleUsageRows = await db.all<Record<string, unknown>>(
+    `
       SELECT
         v.id AS vehicle_id,
         v.plate_number,
@@ -952,11 +982,12 @@ export function getMaintenanceReport(
       WHERE ${whereSql} AND t.type = 'stock_out'
       GROUP BY v.id, v.plate_number, v.name, v.driver
       ORDER BY total_out_qty DESC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `,
+    ...params
+  );
 
-  const activityRows = db
-    .prepare(`
+  const activityRows = await db.all<Record<string, unknown>>(
+    `
       SELECT
         t.transaction_date AS date,
         COALESCE(SUM(CASE WHEN t.type = 'stock_in' THEN i.quantity ELSE 0 END), 0) AS in_qty,
@@ -967,8 +998,9 @@ export function getMaintenanceReport(
       WHERE ${whereSql}
       GROUP BY t.transaction_date
       ORDER BY t.transaction_date ASC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `,
+    ...params
+  );
 
   return {
     granularity,

@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const sp = req.nextUrl.searchParams;
@@ -15,8 +15,8 @@ export async function GET(req: NextRequest) {
   const limit = Math.min(200, Math.max(1, Number(sp.get('limit') || 50)));
   const offset = (page - 1) * limit;
 
-  const db = getDb();
-  const result = listMaintenanceTransactions(db, auth.workspaceId, {
+  const db = await getDb();
+  const result = await listMaintenanceTransactions(db, auth.workspaceId, {
     search: sp.get('search') ?? undefined,
     type: sp.get('type') ?? undefined,
     categoryId: sp.get('categoryId') ? Number(sp.get('categoryId')) : undefined,

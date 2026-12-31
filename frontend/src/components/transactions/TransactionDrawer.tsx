@@ -65,7 +65,7 @@ export function TransactionDrawer({
   prefill?: DrawerPrefill;
   onClose: () => void;
 }) {
-  const { activeWorkspaceId, bumpDataVersion, notify } = useAppContext();
+  const { activeWorkspaceId, dataVersion, bumpDataVersion, notify } = useAppContext();
 
   const [mode, setMode] = useState<DrawerMode>('out');
   const [amountInput, setAmountInput] = useState<string>('');
@@ -190,7 +190,7 @@ export function TransactionDrawer({
     return () => {
       active = false;
     };
-  }, [open, prefill, activeWorkspaceId, loadRefs, resetForm]);
+  }, [open, prefill, activeWorkspaceId, dataVersion, loadRefs, resetForm]);
 
   useEffect(() => {
     if (!open) return;

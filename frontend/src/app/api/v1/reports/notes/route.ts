@@ -6,7 +6,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function PUT(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as { periodKey?: string; content?: string } | null;
@@ -19,13 +19,13 @@ export async function PUT(req: NextRequest) {
   }
 
   const now = new Date().toISOString();
-  const db = getDb();
-  db.prepare(`
+  const db = await getDb();
+  await db.run(`
     INSERT INTO evaluation_notes (workspace_id, period_key, content, updated_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(workspace_id, period_key)
     DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at
-  `).run(auth.workspaceId, periodKey, content, now);
+  `, auth.workspaceId, periodKey, content, now);
 
   return ok({ periodKey, content, updatedAt: now }, 'Evaluation note saved');
 }

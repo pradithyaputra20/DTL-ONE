@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
       email?: unknown;
     } | null;
 
-    const db = getDb();
+    const db = await getDb();
 
     if (body?.action === 'resend') {
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -22,9 +22,7 @@ export async function POST(req: NextRequest) {
         return fail('Enter a valid email address to resend verification.', 400);
       }
 
-      const user = db
-        .prepare('SELECT id, email, email_verified_at FROM users WHERE LOWER(email) = ?')
-        .get(email) as { id: number; email: string; email_verified_at: string | null } | undefined;
+      const user = await db.get('SELECT id, email, email_verified_at FROM users WHERE LOWER(email) = ?', email) as { id: number; email: string; email_verified_at: string | null } | undefined;
 
       if (!user) {
         return ok(
@@ -41,9 +39,7 @@ export async function POST(req: NextRequest) {
 
       const { raw: newToken, hash: newHash } = generateActionToken();
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-      db.prepare(
-        'UPDATE users SET verification_token_hash = ?, verification_expires_at = ?, updated_at = ? WHERE id = ?'
-      ).run(newHash, expiresAt, new Date().toISOString(), user.id);
+      await db.run('UPDATE users SET verification_token_hash = ?, verification_expires_at = ?, updated_at = ? WHERE id = ?', newHash, expiresAt, new Date().toISOString(), user.id);
 
       const verificationPreviewUrl =
         !process.env.SMTP_HOST || process.env.DTL_ENABLE_LOCAL_SEED === 'true'
@@ -62,11 +58,7 @@ export async function POST(req: NextRequest) {
     }
 
     const tokenHash = hashActionToken(token);
-    const user = db
-      .prepare(
-        'SELECT id, email, email_verified_at, verification_expires_at FROM users WHERE verification_token_hash = ?'
-      )
-      .get(tokenHash) as
+    const user = await db.get('SELECT id, email, email_verified_at, verification_expires_at FROM users WHERE verification_token_hash = ?', tokenHash) as
       | { id: number; email: string; email_verified_at: string | null; verification_expires_at: string | null }
       | undefined;
 
@@ -91,14 +83,14 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date().toISOString();
-    db.prepare(`
+    await db.run(`
       UPDATE users
       SET email_verified_at = ?,
           verification_token_hash = NULL,
           verification_expires_at = NULL,
           updated_at = ?
       WHERE id = ?
-    `).run(now, now, user.id);
+    `, now, now, user.id);
 
     return ok({ status: 'verified', email: user.email }, 'Email verified successfully. You can now sign in.');
   } catch (err) {

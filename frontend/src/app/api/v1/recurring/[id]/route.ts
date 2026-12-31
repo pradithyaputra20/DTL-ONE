@@ -23,7 +23,6 @@ function advanceDate(isoDate: string, frequency: string, intervalValue: number):
     const maxDay = new Date(Date.UTC(ny, m, 0)).getUTCDate();
     return `${ny}-${String(m).padStart(2, '0')}-${String(Math.min(d, maxDay)).padStart(2, '0')}`;
   }
-  // Monthly (default): clamp day to target month length.
   const target = new Date(Date.UTC(y, m - 1 + step, 1));
   const ny = target.getUTCFullYear();
   const nm = target.getUTCMonth() + 1;
@@ -32,7 +31,7 @@ function advanceDate(isoDate: string, frequency: string, intervalValue: number):
 }
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -48,23 +47,25 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
     return fail('Invalid date format (expected YYYY-MM-DD)', 400);
   }
 
-  const db = getDb();
+  const db = await getDb();
 
   if (action === 'execute') {
-    const rec = db
-      .prepare(`
+    const rec = await db.get<Record<string, unknown>>(
+      `
         SELECT id, title, transaction_type, wallet_id, category_id, amount_minor,
                frequency, interval_value, next_execution_date, status
         FROM recurring_transactions
         WHERE id = ? AND workspace_id = ?
-      `)
-      .get(itemId, auth.workspaceId) as Record<string, unknown> | undefined;
+      `,
+      itemId,
+      auth.workspaceId
+    );
 
     if (!rec) return fail('Recurring item not found', 404);
 
     let txId: number;
     try {
-      const tx = createTransaction(
+      const tx = await createTransaction(
         {
           workspaceId: auth.workspaceId,
           userId: auth.user.id,
@@ -88,7 +89,8 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
       String(rec.frequency),
       Number(rec.interval_value)
     );
-    db.prepare('UPDATE recurring_transactions SET next_execution_date = ? WHERE id = ? AND workspace_id = ?').run(
+    await db.run(
+      'UPDATE recurring_transactions SET next_execution_date = ? WHERE id = ? AND workspace_id = ?',
       nextDate,
       itemId,
       auth.workspaceId
@@ -98,13 +100,15 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
   }
 
   if (action === 'pay_installment') {
-    const inst = db
-      .prepare(`
+    const inst = await db.get<Record<string, unknown>>(
+      `
         SELECT id, name, wallet_id, installment_amount_minor, remaining_installments, status
         FROM installments
         WHERE id = ? AND workspace_id = ?
-      `)
-      .get(itemId, auth.workspaceId) as Record<string, unknown> | undefined;
+      `,
+      itemId,
+      auth.workspaceId
+    );
 
     if (!inst) return fail('Installment not found', 404);
     const remaining = Number(inst.remaining_installments);
@@ -112,13 +116,14 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
       return fail('Installment is already completed', 400);
     }
 
-    const catRow = db
-      .prepare("SELECT id FROM transaction_categories WHERE workspace_id = ? AND type = 'expense' AND name = 'Bills & Transit' LIMIT 1")
-      .get(auth.workspaceId) as { id: number } | undefined;
+    const catRow = await db.get<{ id: number }>(
+      "SELECT id FROM transaction_categories WHERE workspace_id = ? AND type = 'expense' AND name = 'Bills & Transit' LIMIT 1",
+      auth.workspaceId
+    );
 
     let txId: number;
     try {
-      const tx = createTransaction(
+      const tx = await createTransaction(
         {
           workspaceId: auth.workspaceId,
           userId: auth.user.id,
@@ -139,7 +144,8 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
 
     const nextRemaining = remaining - 1;
     const nextStatus = nextRemaining === 0 ? 'completed' : 'active';
-    db.prepare('UPDATE installments SET remaining_installments = ?, status = ? WHERE id = ? AND workspace_id = ?').run(
+    await db.run(
+      'UPDATE installments SET remaining_installments = ?, status = ? WHERE id = ? AND workspace_id = ?',
       nextRemaining,
       nextStatus,
       itemId,
@@ -156,7 +162,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
 }
 
 export async function PATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -167,13 +173,11 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
   if (!body) return fail('Invalid JSON body', 400);
 
   const kind = body.kind ?? req.nextUrl.searchParams.get('kind') ?? 'recurring';
-  const db = getDb();
+  const db = await getDb();
 
   if (kind === 'installment') {
     const status = body.status === 'completed' ? 'completed' : 'active';
-    const res = db
-      .prepare('UPDATE installments SET status = ? WHERE id = ? AND workspace_id = ?')
-      .run(status, itemId, auth.workspaceId);
+    const res = await db.run('UPDATE installments SET status = ? WHERE id = ? AND workspace_id = ?', status, itemId, auth.workspaceId);
     if (Number(res.changes) === 0) return fail('Installment not found', 404);
     return ok({ id: itemId, status }, 'Installment status updated');
   }
@@ -182,15 +186,15 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
     return fail('Status must be active or paused', 400);
   }
 
-  const res = db
-    .prepare('UPDATE recurring_transactions SET status = ? WHERE id = ? AND workspace_id = ?')
-    .run(body.status, itemId, auth.workspaceId);
+  const res = await db.run('UPDATE recurring_transactions SET status = ? WHERE id = ? AND workspace_id = ?', body.status, itemId, auth.workspaceId);
   if (Number(res.changes) === 0) return fail('Recurring item not found', 404);
   return ok({ id: itemId, status: body.status }, 'Recurring status updated');
 }
 
+export const PUT = PATCH;
+
 export async function DELETE(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -198,19 +202,15 @@ export async function DELETE(req: NextRequest, context: { params: Promise<{ id: 
   if (!itemId) return fail('Invalid ID', 400);
 
   const kind = req.nextUrl.searchParams.get('kind') ?? 'recurring';
-  const db = getDb();
+  const db = await getDb();
 
   if (kind === 'installment') {
-    const res = db
-      .prepare('DELETE FROM installments WHERE id = ? AND workspace_id = ?')
-      .run(itemId, auth.workspaceId);
+    const res = await db.run('DELETE FROM installments WHERE id = ? AND workspace_id = ?', itemId, auth.workspaceId);
     if (Number(res.changes) === 0) return fail('Installment not found', 404);
     return ok({ id: itemId, kind: 'installment' }, 'Installment deleted');
   }
 
-  const res = db
-    .prepare('DELETE FROM recurring_transactions WHERE id = ? AND workspace_id = ?')
-    .run(itemId, auth.workspaceId);
+  const res = await db.run('DELETE FROM recurring_transactions WHERE id = ? AND workspace_id = ?', itemId, auth.workspaceId);
   if (Number(res.changes) === 0) return fail('Recurring item not found', 404);
   return ok({ id: itemId, kind: 'recurring' }, 'Recurring item deleted');
 }

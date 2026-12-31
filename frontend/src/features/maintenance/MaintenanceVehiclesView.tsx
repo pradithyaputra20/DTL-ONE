@@ -86,7 +86,7 @@ function deadlineLabel(status: DeadlineStatus, days: number): string {
 }
 
 export function MaintenanceVehiclesView() {
-  const { activeWorkspaceId, periodMonth, notify } = useAppContext();
+  const { activeWorkspaceId, periodMonth, dataVersion, bumpDataVersion, notify } = useAppContext();
   const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<VehicleCalendarEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -132,7 +132,7 @@ export function MaintenanceVehiclesView() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData, activeWorkspaceId]);
+  }, [loadData, activeWorkspaceId, dataVersion]);
 
   const openAddModal = () => {
     setPlateNumber('');
@@ -193,6 +193,7 @@ export function MaintenanceVehiclesView() {
     setSaving(false);
     notify('Vehicle registered successfully.', 'success');
     setModalOpen(false);
+    bumpDataVersion();
     void loadData();
   };
 

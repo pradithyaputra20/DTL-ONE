@@ -54,10 +54,10 @@ function mapRawRow(row: string[], mapping: ColumnMapping) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
+  const db = await getDb();
   const contentType = req.headers.get('content-type') ?? '';
 
   let sourceFilename = 'manual-import.csv';
@@ -159,15 +159,11 @@ export async function POST(req: NextRequest) {
 
   // Fallback to first active wallet in workspace if defaultWalletId omitted.
   if (!Number.isInteger(defaultWalletId) || defaultWalletId <= 0) {
-    const first = db
-      .prepare('SELECT id FROM wallets WHERE workspace_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1')
-      .get(auth.workspaceId) as { id: number } | undefined;
+    const first = await db.get('SELECT id FROM wallets WHERE workspace_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1', auth.workspaceId) as { id: number } | undefined;
     if (!first) return fail('No active wallet found in workspace', 400);
     defaultWalletId = Number(first.id);
   } else {
-    const exists = db
-      .prepare('SELECT id FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-      .get(defaultWalletId, auth.workspaceId);
+    const exists = await db.get('SELECT id FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1', defaultWalletId, auth.workspaceId);
     if (!exists) return fail('Selected default wallet not found in workspace', 404);
   }
 
@@ -183,7 +179,7 @@ export async function POST(req: NextRequest) {
   };
 
   const rowsForPreview = structuredRows ?? rawRows.map((row) => mapRawRow(row, mapping));
-  const preview = previewImportRows(auth.workspaceId, rowsForPreview, defaultWalletId, db);
+  const preview = await previewImportRows(auth.workspaceId, rowsForPreview, defaultWalletId, db);
 
   const summary = {
     total: preview.length,

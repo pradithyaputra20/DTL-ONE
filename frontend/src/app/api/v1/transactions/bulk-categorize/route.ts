@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -37,11 +37,9 @@ export async function POST(req: NextRequest) {
     categoryId = parsedCat;
   }
 
-  const db = getDb();
+  const db = await getDb();
   if (categoryId !== null) {
-    const cat = db
-      .prepare('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-      .get(categoryId, auth.workspaceId);
+    const cat = await db.get('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?', categoryId, auth.workspaceId);
     if (!cat) {
       return fail('Category not found in this workspace', 404);
     }
@@ -49,36 +47,38 @@ export async function POST(req: NextRequest) {
 
   const placeholders = ids.map(() => '?').join(',');
   const now = new Date().toISOString();
-  let updatedCount = 0;
 
-  db.exec('BEGIN IMMEDIATE');
   try {
-    const res = db
-      .prepare(`
-        UPDATE transactions
-        SET category_id = ?, updated_at = ?
-        WHERE workspace_id = ?
-          AND deleted_at IS NULL
-          AND transaction_type NOT IN ('transfer', 'balance_adjustment')
-          AND id IN (${placeholders})
-      `)
-      .run(categoryId, now, auth.workspaceId, ...ids);
-    updatedCount = Number(res.changes);
+    const updatedCount = await db.transaction(async (tx) => {
+      const res = await tx.run(
+        `
+          UPDATE transactions
+          SET category_id = ?, updated_at = ?
+          WHERE workspace_id = ?
+            AND deleted_at IS NULL
+            AND transaction_type NOT IN ('transfer', 'balance_adjustment')
+            AND id IN (${placeholders})
+        `,
+        categoryId,
+        now,
+        auth.workspaceId,
+        ...ids
+      );
+      const count = Number(res.changes);
 
-    writeAudit(db, {
-      transactionId: null,
-      workspaceId: auth.workspaceId,
-      userId: auth.user.id,
-      action: 'bulk_categorize',
-      newValues: { ids, categoryId, updatedCount },
+      await writeAudit(tx, {
+        transactionId: null,
+        workspaceId: auth.workspaceId,
+        userId: auth.user.id,
+        action: 'bulk_categorize',
+        newValues: { ids, categoryId, updatedCount: count },
+      });
+      return count;
     });
 
-    db.exec('COMMIT');
+    return ok({ updatedCount, categoryId }, 'Transactions categorized');
   } catch (err) {
-    db.exec('ROLLBACK');
     console.error('POST /api/v1/transactions/bulk-categorize error:', err);
     return fail('Failed to categorize transactions', 500);
   }
-
-  return ok({ updatedCount, categoryId }, 'Transactions categorized');
 }

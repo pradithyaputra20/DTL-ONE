@@ -1,8 +1,10 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from './client';
 
-export function initSchema(db: DatabaseSync): void {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
+export async function initSchema(db: DbClient): Promise<void> {
+  if (!db.isRemote) {
+    await db.exec('PRAGMA journal_mode = WAL;');
+  }
+  await db.exec(`
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS users (
@@ -588,42 +590,55 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_mtx_vehicle ON maintenance_transactions(vehicle_id);
     CREATE INDEX IF NOT EXISTS idx_mtx_items_tx ON maintenance_transaction_items(transaction_id);
     CREATE INDEX IF NOT EXISTS idx_mtx_items_sparepart ON maintenance_transaction_items(sparepart_id);
+
+    CREATE TABLE IF NOT EXISTS pending_registrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      first_name TEXT NOT NULL,
+      last_name TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      requested_role TEXT NOT NULL DEFAULT 'admin',
+      otp_hash TEXT NOT NULL,
+      otp_expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      resend_available_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
-  const ensureColumn = (table: string, column: string, definition: string): void => {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  const ensureColumn = async (table: string, column: string, definition: string): Promise<void> => {
+    const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
     if (!cols.some((c) => c.name === column)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   };
 
-  ensureColumn('users', 'first_name', 'TEXT');
-  ensureColumn('users', 'last_name', 'TEXT');
-  ensureColumn('users', 'phone', 'TEXT');
-  ensureColumn('users', 'username', 'TEXT');
-  ensureColumn('users', 'email_verified_at', 'TEXT');
-  ensureColumn('users', 'verification_token_hash', 'TEXT');
-  ensureColumn('users', 'verification_expires_at', 'TEXT');
-  ensureColumn('users', 'reset_token_hash', 'TEXT');
-  ensureColumn('users', 'reset_expires_at', 'TEXT');
-  ensureColumn('users', 'google_id', 'TEXT');
-  ensureColumn('users', 'requested_role', 'TEXT');
-  ensureColumn('users', 'role_approval_status', "TEXT DEFAULT 'approved'");
-  ensureColumn('allowed_emails', 'invited_role', "TEXT DEFAULT 'admin'");
-  ensureColumn('wallets', 'icon', 'TEXT');
-  ensureColumn('spareparts', 'icon', 'TEXT');
+  await ensureColumn('users', 'first_name', 'TEXT');
+  await ensureColumn('users', 'last_name', 'TEXT');
+  await ensureColumn('users', 'phone', 'TEXT');
+  await ensureColumn('users', 'username', 'TEXT');
+  await ensureColumn('users', 'email_verified_at', 'TEXT');
+  await ensureColumn('users', 'verification_token_hash', 'TEXT');
+  await ensureColumn('users', 'verification_expires_at', 'TEXT');
+  await ensureColumn('users', 'reset_token_hash', 'TEXT');
+  await ensureColumn('users', 'reset_expires_at', 'TEXT');
+  await ensureColumn('users', 'google_id', 'TEXT');
+  await ensureColumn('users', 'requested_role', 'TEXT');
+  await ensureColumn('users', 'role_approval_status', "TEXT DEFAULT 'approved'");
+  await ensureColumn('allowed_emails', 'invited_role', "TEXT DEFAULT 'admin'");
+  await ensureColumn('wallets', 'icon', 'TEXT');
+  await ensureColumn('spareparts', 'icon', 'TEXT');
 
-  db.exec(`
+  await db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id) WHERE google_id IS NOT NULL;
   `);
 
   // Safe backfill for pre-existing users so upgraded DBs remain immediately usable.
-  const existingUsers = db
-    .prepare(
-      'SELECT id, name, email, first_name, last_name, username, email_verified_at, verification_token_hash, created_at FROM users'
-    )
-    .all() as Array<{
+  const existingUsers = await db.all<{
     id: number;
     name: string;
     email: string;
@@ -633,16 +648,9 @@ export function initSchema(db: DatabaseSync): void {
     email_verified_at: string | null;
     verification_token_hash: string | null;
     created_at: string;
-  }>;
-
-  const updateBackfill = db.prepare(`
-    UPDATE users
-    SET first_name = ?,
-        last_name = ?,
-        username = ?,
-        email_verified_at = ?
-    WHERE id = ?
-  `);
+  }>(
+    'SELECT id, name, email, first_name, last_name, username, email_verified_at, verification_token_hash, created_at FROM users'
+  );
 
   const usedUsernames = new Set(
     existingUsers.map((u) => u.username?.toLowerCase()).filter((u): u is string => Boolean(u))
@@ -655,13 +663,13 @@ export function initSchema(db: DatabaseSync): void {
       (!u.email_verified_at && !u.verification_token_hash);
     if (!needsUpdate) continue;
 
-    const parts = u.name.trim().split(/\s+/).filter(Boolean);
+    const parts = String(u.name ?? '').trim().split(/\s+/).filter(Boolean);
     const firstName = u.first_name || parts[0] || 'User';
     const lastName = u.last_name ?? (parts.length > 1 ? parts.slice(1).join(' ') : '');
 
     let username = u.username;
     if (!username) {
-      const localBase = (u.email.split('@')[0] || `user${u.id}`).replace(/[^a-zA-Z0-9._-]/g, '');
+      const localBase = (String(u.email ?? '').split('@')[0] || `user${u.id}`).replace(/[^a-zA-Z0-9._-]/g, '');
       let candidate = `${localBase}@DTL.Id`;
       if (usedUsernames.has(candidate.toLowerCase())) {
         candidate = `${localBase}${u.id}@DTL.Id`;
@@ -671,6 +679,20 @@ export function initSchema(db: DatabaseSync): void {
     }
 
     const verifiedAt = u.email_verified_at ?? (u.verification_token_hash ? null : u.created_at);
-    updateBackfill.run(firstName, lastName, username, verifiedAt, u.id);
+    await db.run(
+      `
+      UPDATE users
+      SET first_name = ?,
+          last_name = ?,
+          username = ?,
+          email_verified_at = ?
+      WHERE id = ?
+      `,
+      firstName,
+      lastName,
+      username,
+      verifiedAt,
+      Number(u.id)
+    );
   }
 }

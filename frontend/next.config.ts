@@ -2,7 +2,7 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ['exceljs'],
+  serverExternalPackages: ['exceljs', '@libsql/client', 'nodemailer'],
   images: {
     unoptimized: true,
   },

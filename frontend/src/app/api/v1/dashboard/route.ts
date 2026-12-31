@@ -15,25 +15,24 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const rawMonth = req.nextUrl.searchParams.get('month') ?? '';
   const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : todayJakartaISO().slice(0, 7);
-  const db = getDb();
+  const db = await getDb();
 
-  const report = getFinancialReport(auth.workspaceId, 'month', month, undefined, undefined, db);
-  const wallets = listWallets(auth.workspaceId, db);
-  const exchangeRates = getExchangeRates(db);
-  const streakDays = getActivityStreakDays(auth.workspaceId, db);
-  const netWorth = computeNetWorth(auth.workspaceId, db);
+  const report = await getFinancialReport(auth.workspaceId, 'month', month, undefined, undefined, db);
+  const wallets = await listWallets(auth.workspaceId, db);
+  const exchangeRates = await getExchangeRates(db);
+  const streakDays = await getActivityStreakDays(auth.workspaceId, db);
+  const netWorth = await computeNetWorth(auth.workspaceId, db);
 
   const sidebarBalanceMinor = wallets
     .filter((w) => w.includeInTotal)
     .reduce((acc, w) => acc + w.convertedIdrMinor, 0);
 
-  const recentRows = db
-    .prepare(`
+  const recentRows = await db.all(`
       SELECT
         t.*,
         w.name AS wallet_name,
@@ -50,21 +49,18 @@ export async function GET(req: NextRequest) {
       WHERE t.workspace_id = ? AND t.deleted_at IS NULL
       ORDER BY t.transaction_date DESC, t.id DESC
       LIMIT 8
-    `)
-    .all(auth.workspaceId) as Array<Record<string, unknown>>;
+    `, auth.workspaceId) as Array<Record<string, unknown>>;
 
   const tagsByTx = new Map<number, string[]>();
   if (recentRows.length > 0) {
     const ids = recentRows.map((r) => Number(r.id));
     const placeholders = ids.map(() => '?').join(',');
-    const tagRows = db
-      .prepare(`
+    const tagRows = await db.all(`
         SELECT r.transaction_id, tg.name
         FROM transaction_tag_relations r
         JOIN transaction_tags tg ON tg.id = r.tag_id
         WHERE r.transaction_id IN (${placeholders})
-      `)
-      .all(...ids) as Array<{ transaction_id: number; name: string }>;
+      `, ...ids) as Array<{ transaction_id: number; name: string }>;
     for (const tr of tagRows) {
       const list = tagsByTx.get(Number(tr.transaction_id)) ?? [];
       list.push(tr.name);
@@ -104,17 +100,15 @@ export async function GET(req: NextRequest) {
     };
   });
 
-  const unreadRow = db
-    .prepare(`
+  const unreadRow = await db.get(`
       SELECT COUNT(*) AS cnt
       FROM notifications
       WHERE user_id = ? AND read_at IS NULL AND (workspace_id = ? OR workspace_id IS NULL)
-    `)
-    .get(auth.user.id, auth.workspaceId) as { cnt: number };
+    `, auth.user.id, auth.workspaceId) as { cnt: number };
   const unreadCount = Number(unreadRow.cnt);
 
   const yearPrefix = month.slice(0, 4);
-  const yearReport = getFinancialReport(auth.workspaceId, 'year', month, undefined, undefined, db);
+  const yearReport = await getFinancialReport(auth.workspaceId, 'year', month, undefined, undefined, db);
   const annualSummary = {
     year: Number(yearPrefix),
     incomeMinor: yearReport.incomeMinor,

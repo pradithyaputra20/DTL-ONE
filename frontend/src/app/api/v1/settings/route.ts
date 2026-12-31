@@ -8,17 +8,15 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const settingsRow = db
-    .prepare(`
+  const db = await getDb();
+  const settingsRow = await db.get(`
       SELECT default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at
       FROM user_settings
       WHERE user_id = ?
-    `)
-    .get(auth.user.id) as {
+    `, auth.user.id) as {
     default_currency: string;
     timezone: string;
     date_format: string;
@@ -41,16 +39,14 @@ export async function GET(req: NextRequest) {
     updatedAt: settingsRow?.updated_at ?? null,
   };
 
-  const exchangeRates = getExchangeRates(db);
+  const exchangeRates = await getExchangeRates(db);
 
   if (auth.user.role === 'super_admin') {
-    const allowedRows = db
-      .prepare(`
+    const allowedRows = await db.all(`
         SELECT id, email, invitation_status, invited_by, expires_at, created_at
         FROM allowed_emails
         ORDER BY created_at DESC, id DESC
-      `)
-      .all() as Array<{
+      `) as Array<{
       id: number;
       email: string;
       invitation_status: string;
@@ -75,7 +71,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -90,17 +86,15 @@ export async function PUT(req: NextRequest) {
 
   if (!body) return fail('Invalid request body', 400);
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
 
-  db.prepare(`
+  await db.run(`
     INSERT OR IGNORE INTO user_settings (user_id, default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at)
     VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'light', 0, 25, ?)
-  `).run(auth.user.id, now);
+  `, auth.user.id, now);
 
-  const current = db
-    .prepare('SELECT default_currency, timezone, date_format, theme, hide_balance, payday_day FROM user_settings WHERE user_id = ?')
-    .get(auth.user.id) as {
+  const current = await db.get('SELECT default_currency, timezone, date_format, theme, hide_balance, payday_day FROM user_settings WHERE user_id = ?', auth.user.id) as {
     default_currency: string;
     timezone: string;
     date_format: string;
@@ -167,26 +161,24 @@ export async function PUT(req: NextRequest) {
   }
 
   if (nextName !== null) {
-    db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(nextName, now, auth.user.id);
+    await db.run('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', nextName, now, auth.user.id);
   }
 
-  db.prepare(`
+  await db.run(`
     UPDATE user_settings
     SET default_currency = ?, timezone = ?, date_format = ?, theme = ?,
         hide_balance = ?, payday_day = ?, updated_at = ?
     WHERE user_id = ?
-  `).run(
-    nextCurrency,
+  `, nextCurrency,
     nextTimezone,
     nextDateFormat,
     nextTheme,
     nextHideBalance,
     nextPaydayDay,
     now,
-    auth.user.id
-  );
+    auth.user.id);
 
-  const updatedUser = loadUserWithWorkspaces(auth.user.id, auth.workspaceId, db);
+  const updatedUser = await loadUserWithWorkspaces(auth.user.id, auth.workspaceId, db);
   if (!updatedUser) {
     return fail('Failed to reload updated user profile', 500);
   }
@@ -194,8 +186,10 @@ export async function PUT(req: NextRequest) {
   return ok(updatedUser, 'Settings updated');
 }
 
+export const PATCH = PUT;
+
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -210,7 +204,7 @@ export async function POST(req: NextRequest) {
   } | null;
 
   const action = typeof body?.action === 'string' ? body.action.trim() : '';
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
 
   if (action === 'add_allowed_email') {
@@ -223,7 +217,7 @@ export async function POST(req: NextRequest) {
       return fail('Please provide a valid email address', 400);
     }
 
-    const existing = db.prepare('SELECT id FROM allowed_emails WHERE email = ?').get(email);
+    const existing = await db.get('SELECT id FROM allowed_emails WHERE email = ?', email);
     if (existing) {
       return fail('This email is already on the allowlist', 409);
     }
@@ -232,12 +226,10 @@ export async function POST(req: NextRequest) {
       ? body.expiresAt.trim()
       : null;
 
-    const res = db
-      .prepare(`
+    const res = await db.run(`
         INSERT INTO allowed_emails (email, invitation_status, invited_by, expires_at, created_at)
         VALUES (?, 'invited', ?, ?, ?)
-      `)
-      .run(email, auth.user.id, expiresAt, now);
+      `, email, auth.user.id, expiresAt, now);
 
     return ok(
       {
@@ -276,9 +268,7 @@ export async function POST(req: NextRequest) {
     }
 
     const rateMicros = Math.round(rate * 1_000_000);
-    const prev = db
-      .prepare('SELECT id, rate_micros FROM exchange_rates WHERE pair = ?')
-      .get(pair) as { id: number; rate_micros: number } | undefined;
+    const prev = await db.get('SELECT id, rate_micros FROM exchange_rates WHERE pair = ?', pair) as { id: number; rate_micros: number } | undefined;
 
     let changePercent = 0;
     if (body?.changePercent !== undefined && Number.isFinite(Number(body.changePercent))) {
@@ -288,16 +278,16 @@ export async function POST(req: NextRequest) {
     }
 
     if (prev) {
-      db.prepare(`
+      await db.run(`
         UPDATE exchange_rates
         SET rate_micros = ?, change_percent = ?, updated_at = ?
         WHERE pair = ?
-      `).run(rateMicros, changePercent, now, pair);
+      `, rateMicros, changePercent, now, pair);
     } else {
-      db.prepare(`
+      await db.run(`
         INSERT INTO exchange_rates (pair, base_currency, quote_currency, rate_micros, change_percent, updated_at)
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run(pair, baseCurrency, quoteCurrency, rateMicros, changePercent, now);
+      `, pair, baseCurrency, quoteCurrency, rateMicros, changePercent, now);
     }
 
     return ok(

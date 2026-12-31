@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/api/http';
 import {
@@ -7,57 +5,19 @@ import {
   validateAccountHandle,
   validatePasswordRules,
 } from '@/lib/auth/accountValidation';
-import { generateActionToken } from '@/lib/auth/tokens';
+import {
+  generateNumericOtp,
+  hashOtpCode,
+  OTP_EXPIRY_MINUTES,
+  OTP_EXPIRY_SECONDS,
+  OTP_RESEND_COOLDOWN_SECONDS,
+} from '@/lib/auth/otp';
 import { hashPassword } from '@/lib/auth/password';
 import { getDb } from '@/lib/db/client';
+import { sendOtpVerificationEmail } from '@/lib/mail/mailer';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const DEFAULT_CATEGORIES: Array<[string, 'income' | 'expense', 'need' | 'want' | 'savings' | 'income', string, string, number]> = [
-  ['Food & Dining', 'expense', 'need', 'restaurant', '#C93B3B', 1],
-  ['Equipment', 'expense', 'need', 'laptop_mac', '#1B1E17', 1],
-  ['Bills & Transit', 'expense', 'need', 'receipt_long', '#9B6E24', 1],
-  ['Software & AI', 'expense', 'want', 'terminal', '#1B1E17', 1],
-  ['Health', 'expense', 'need', 'medical_services', '#2E7D42', 0],
-  ['Education', 'expense', 'need', 'school', '#1B1E17', 0],
-  ['Entertainment', 'expense', 'want', 'movie', '#855C18', 0],
-  ['Shopping', 'expense', 'want', 'shopping_bag', '#B93232', 0],
-  ['Housing', 'expense', 'need', 'home', '#1B1E17', 0],
-  ['Salary', 'income', 'income', 'payments', '#2E7D42', 1],
-  ['Project Reimbursement', 'income', 'income', 'account_balance_wallet', '#2E7D42', 1],
-  ['Business Income', 'income', 'income', 'storefront', '#2E7D42', 0],
-  ['Investment Income', 'income', 'income', 'trending_up', '#2E7D42', 0],
-];
-
-const DEFAULT_MAINTENANCE_CATEGORIES: Array<[string, string, string, string]> = [
-  ['Engine', 'cog', '#1B1E17', 'Engine blocks, bolts, belts, and mechanical assemblies'],
-  ['Lubricant', 'droplets', '#9B6E24', 'Engine oils, transmission fluids, and chassis grease'],
-  ['Tire', 'disc', '#2B3025', 'Fleet tires, inner tubes, and valve assemblies'],
-  ['Electrical', 'zap', '#855C18', 'Batteries, alternators, lamps, and wiring harnesses'],
-  ['Brake System', 'shield', '#C93B3B', 'Brake pads, linings, drums, and hydraulic components'],
-  ['Cooling System', 'thermometer', '#2E7D42', 'Radiator coolants, hoses, and thermostats'],
-  ['Filter', 'filter', '#4F5648', 'Oil filters, fuel filters, and air intake filters'],
-  ['Other', 'package', '#6B7280', 'General workshop consumables and miscellaneous items'],
-];
-
-function seedDefaultCategories(db: DatabaseSync, workspaceId: number, now: string): void {
-  const stmt = db.prepare(`
-    INSERT INTO transaction_categories (workspace_id, name, type, kind, icon, color, sort_order, is_favorite, is_default)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-  `);
-  DEFAULT_CATEGORIES.forEach(([name, type, kind, icon, color, fav], idx) => {
-    stmt.run(workspaceId, name, type, kind, icon, color, idx + 1, fav);
-  });
-
-  const mcStmt = db.prepare(`
-    INSERT OR IGNORE INTO maintenance_categories (workspace_id, name, icon, color, description, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const [name, icon, color, desc] of DEFAULT_MAINTENANCE_CATEGORIES) {
-    mcStmt.run(workspaceId, name, icon, color, desc, now, now);
-  }
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -120,16 +80,19 @@ export async function POST(req: NextRequest) {
       return fail(firstMsg, 400, errors);
     }
 
-    const fullName = [firstName, lastName].filter(Boolean).join(' ').trim();
     const username = accountRes.username!;
     const phone = phoneRes.phone!;
+    const db = await getDb();
 
-    const db = getDb();
-    const allowRow = db
-      .prepare('SELECT id, invitation_status, invited_role, expires_at FROM allowed_emails WHERE email = ?')
-      .get(email) as
-      | { id: number; invitation_status: string; invited_role: string | null; expires_at: string | null }
-      | undefined;
+    const allowRow = await db.get<{
+      id: number;
+      invitation_status: string;
+      invited_role: string | null;
+      expires_at: string | null;
+    }>(
+      'SELECT id, invitation_status, invited_role, expires_at FROM allowed_emails WHERE LOWER(email) = ?',
+      email
+    );
 
     if (allowRow) {
       if (allowRow.invitation_status === 'revoked') {
@@ -140,121 +103,120 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const existingEmail = db
-      .prepare('SELECT id FROM users WHERE LOWER(email) = ?')
-      .get(email) as { id: number } | undefined;
+    const existingEmail = await db.get('SELECT id FROM users WHERE LOWER(email) = ?', email);
     if (existingEmail) {
       return fail('An account with this email already exists.', 409, {
         email: ['This email is already registered.'],
       });
     }
 
-    const existingUsername = db
-      .prepare('SELECT id FROM users WHERE LOWER(username) = ?')
-      .get(username.toLowerCase()) as { id: number } | undefined;
+    const existingUsername = await db.get('SELECT id FROM users WHERE LOWER(username) = ?', username.toLowerCase());
     if (existingUsername) {
       return fail('This @DTL.Id account name is already taken.', 409, {
         accountName: [`${username} is already registered.`],
       });
     }
 
-    // Security requirement: browser role selection NEVER grants super_admin directly.
-    // Only an active invitation pre-authorized with invited_role = 'super_admin' qualifies.
-    const preAuthorizedSuperAdmin =
-      allowRow?.invitation_status === 'invited' && allowRow?.invited_role === 'super_admin';
-    const assignedRole = preAuthorizedSuperAdmin ? 'super_admin' : 'admin';
-    const roleApprovalStatus =
-      requestedRole === 'super_admin' && !preAuthorizedSuperAdmin ? 'pending' : 'approved';
-
-    const { raw: verificationToken, hash: verificationHash } = generateActionToken();
-    const now = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const userRes = db
-        .prepare(`
-          INSERT INTO users (
-            public_id, name, first_name, last_name, phone, username, email,
-            password_hash, role, requested_role, role_approval_status,
-            email_verified_at, verification_token_hash, verification_expires_at,
-            status, last_login_at, created_at, updated_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', NULL, ?, ?)
-        `)
-        .run(
-          randomUUID(),
-          fullName,
-          firstName,
-          lastName,
-          phone,
-          username,
-          email,
-          hashPassword(password),
-          assignedRole,
-          requestedRole,
-          roleApprovalStatus,
-          verificationHash,
-          expiresAt,
-          now,
-          now
-        );
-      const userId = Number(userRes.lastInsertRowid);
-
-      db.prepare(`
-        INSERT INTO user_settings (user_id, default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at)
-        VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'light', 0, 25, ?)
-      `).run(userId, now);
-
-      const wsRes = db
-        .prepare(`
-          INSERT INTO workspaces (public_id, name, type, owner_user_id, default_currency, created_at, updated_at)
-          VALUES (?, 'Personal', 'personal', ?, 'IDR', ?, ?)
-        `)
-        .run(randomUUID(), userId, now, now);
-      const workspaceId = Number(wsRes.lastInsertRowid);
-
-      db.prepare(`
-        INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at)
-        VALUES (?, ?, 'workspace_owner', 'active', ?)
-      `).run(workspaceId, userId, now);
-
-      seedDefaultCategories(db, workspaceId, now);
-
-      if (allowRow) {
-        db.prepare("UPDATE allowed_emails SET invitation_status = 'registered' WHERE id = ?").run(
-          Number(allowRow.id)
-        );
-      }
-
-      db.exec('COMMIT');
-    } catch (txErr) {
-      db.exec('ROLLBACK');
-      throw txErr;
+    // Check if another pending registration holds this username for a different email.
+    const pendingUsername = await db.get<{ email: string; otp_expires_at: string }>(
+      'SELECT email, otp_expires_at FROM pending_registrations WHERE LOWER(username) = ?',
+      username.toLowerCase()
+    );
+    if (
+      pendingUsername &&
+      pendingUsername.email.toLowerCase() !== email &&
+      new Date(pendingUsername.otp_expires_at).getTime() > Date.now()
+    ) {
+      return fail('This @DTL.Id account name is currently reserved. Please choose another or wait 10 minutes.', 409, {
+        accountName: [`${username} is temporarily reserved.`],
+      });
     }
 
-    const verificationPreviewUrl =
-      !process.env.SMTP_HOST || process.env.DTL_ENABLE_LOCAL_SEED === 'true'
-        ? `/verify-email?token=${encodeURIComponent(verificationToken)}`
-        : undefined;
+    // Remove stale expired pending row holding this username if owned by another email.
+    if (pendingUsername && pendingUsername.email.toLowerCase() !== email) {
+      await db.run('DELETE FROM pending_registrations WHERE LOWER(username) = ?', username.toLowerCase());
+    }
+
+    const otpCode = generateNumericOtp();
+    const otpHash = hashOtpCode(email, otpCode);
+    const passwordHash = hashPassword(password);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const otpExpiresAt = new Date(nowMs + OTP_EXPIRY_SECONDS * 1000).toISOString();
+    const resendAvailableAt = new Date(nowMs + OTP_RESEND_COOLDOWN_SECONDS * 1000).toISOString();
+
+    let mailResult: { delivered: boolean; provider: 'resend' | 'smtp' | 'none'; devMode: boolean };
+    try {
+      mailResult = await sendOtpVerificationEmail({
+        to: email,
+        firstName,
+        username,
+        otpCode,
+        expiresMinutes: OTP_EXPIRY_MINUTES,
+      });
+    } catch (mailErr) {
+      console.error('OTP email delivery error:', mailErr);
+      return fail(
+        mailErr instanceof Error
+          ? mailErr.message
+          : 'Failed to send verification code email. Please check email configuration.',
+        503
+      );
+    }
+
+    await db.run(
+      `
+        INSERT INTO pending_registrations (
+          email, username, first_name, last_name, phone, password_hash,
+          requested_role, otp_hash, otp_expires_at, attempts, resend_available_at,
+          created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        ON CONFLICT(email) DO UPDATE SET
+          username = excluded.username,
+          first_name = excluded.first_name,
+          last_name = excluded.last_name,
+          phone = excluded.phone,
+          password_hash = excluded.password_hash,
+          requested_role = excluded.requested_role,
+          otp_hash = excluded.otp_hash,
+          otp_expires_at = excluded.otp_expires_at,
+          attempts = 0,
+          resend_available_at = excluded.resend_available_at,
+          updated_at = excluded.updated_at
+      `,
+      email,
+      username,
+      firstName,
+      lastName,
+      phone,
+      passwordHash,
+      requestedRole,
+      otpHash,
+      otpExpiresAt,
+      resendAvailableAt,
+      now,
+      now
+    );
 
     return ok(
       {
+        pending: true,
         email,
         username,
-        role: assignedRole,
-        requestedRole,
-        roleApprovalStatus,
-        verificationSent: true,
-        verificationPreviewUrl,
+        expiresInSeconds: OTP_EXPIRY_SECONDS,
+        resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        emailProvider: mailResult.provider,
+        emailDelivered: mailResult.delivered,
+        ...(mailResult.devMode ? { devOtpCode: otpCode } : {}),
       },
-      roleApprovalStatus === 'pending'
-        ? 'Account created. Verify your email to sign in. Your Super Admin request is pending approval by an existing Super Admin.'
-        : 'Account created. Please verify your email address to activate your account.',
-      201
+      mailResult.delivered
+        ? `A 6-digit verification code has been sent to ${email}.`
+        : 'Development mode: email provider is not configured. Use the displayed 6-digit code to finish creating your account.',
+      200
     );
   } catch (err) {
     console.error('POST /api/v1/auth/register error:', err);
-    return fail('Unable to create account right now', 500);
+    return fail('Unable to start registration right now', 500);
   }
 }

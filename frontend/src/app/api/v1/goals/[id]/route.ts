@@ -1,7 +1,6 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireAuth, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
-import { toMinor } from '@/lib/finance/money';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,13 +9,15 @@ interface UpdateGoalBody {
   name?: string;
   goalType?: 'savings' | 'emergency_fund';
   targetAmount?: number;
+  targetAmountMinor?: number;
   currentAmount?: number;
+  currentAmountMinor?: number;
   targetDate?: string | null;
   status?: 'active' | 'completed' | 'archived';
 }
 
 export async function PUT(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -26,14 +27,16 @@ export async function PUT(req: NextRequest, context: { params: Promise<{ id: str
   const body = (await req.json().catch(() => null)) as UpdateGoalBody | null;
   if (!body) return fail('Invalid JSON body', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare(`
+  const db = await getDb();
+  const existing = await db.get<Record<string, unknown>>(
+    `
       SELECT id, name, goal_type, target_amount_minor, current_amount_minor, target_date, status
       FROM savings_goals
       WHERE id = ? AND workspace_id = ?
-    `)
-    .get(goalId, auth.workspaceId) as Record<string, unknown> | undefined;
+    `,
+    goalId,
+    auth.workspaceId
+  );
 
   if (!existing) return fail('Goal not found', 404);
 
@@ -42,10 +45,10 @@ export async function PUT(req: NextRequest, context: { params: Promise<{ id: str
     body.goalType === 'emergency_fund' || body.goalType === 'savings'
       ? body.goalType
       : String(existing.goal_type);
-  const targetMinor =
-    body.targetAmount !== undefined ? toMinor(Number(body.targetAmount)) : Number(existing.target_amount_minor);
-  const currentMinor =
-    body.currentAmount !== undefined ? toMinor(Number(body.currentAmount)) : Number(existing.current_amount_minor);
+  const resolvedTarget = resolveMinorAmount(body.targetAmountMinor, body.targetAmount);
+  const targetMinor = resolvedTarget !== undefined ? resolvedTarget : Number(existing.target_amount_minor);
+  const resolvedCurrent = resolveMinorAmount(body.currentAmountMinor, body.currentAmount);
+  const currentMinor = resolvedCurrent !== undefined ? resolvedCurrent : Number(existing.current_amount_minor);
   const targetDate =
     body.targetDate !== undefined
       ? body.targetDate
@@ -73,27 +76,37 @@ export async function PUT(req: NextRequest, context: { params: Promise<{ id: str
     status = 'completed';
   }
 
-  db.prepare(`
-    UPDATE savings_goals
-    SET name = ?, goal_type = ?, target_amount_minor = ?, current_amount_minor = ?, target_date = ?, status = ?
-    WHERE id = ? AND workspace_id = ?
-  `).run(name, goalType, targetMinor, currentMinor, targetDate, status, goalId, auth.workspaceId);
+  await db.run(
+    `
+      UPDATE savings_goals
+      SET name = ?, goal_type = ?, target_amount_minor = ?, current_amount_minor = ?, target_date = ?, status = ?
+      WHERE id = ? AND workspace_id = ?
+    `,
+    name,
+    goalType,
+    targetMinor,
+    currentMinor,
+    targetDate,
+    status,
+    goalId,
+    auth.workspaceId
+  );
 
   return ok({ id: goalId, status }, 'Goal updated');
 }
 
+export const PATCH = PUT;
+
 export async function DELETE(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const goalId = parseIntId(rawId);
   if (!goalId) return fail('Invalid goal ID', 400);
 
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM savings_goals WHERE id = ? AND workspace_id = ?')
-    .run(goalId, auth.workspaceId);
+  const db = await getDb();
+  const res = await db.run('DELETE FROM savings_goals WHERE id = ? AND workspace_id = ?', goalId, auth.workspaceId);
 
   if (Number(res.changes) === 0) return fail('Goal not found', 404);
   return ok({ id: goalId }, 'Goal deleted');

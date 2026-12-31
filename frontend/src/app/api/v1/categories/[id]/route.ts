@@ -27,17 +27,15 @@ function mapCategory(row: Record<string, unknown>): CategoryRecord {
 }
 
 export async function PUT(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
   const catId = parseIntId(id);
   if (!catId) return fail('Invalid category id', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT * FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-    .get(catId, auth.workspaceId) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const existing = await db.get('SELECT * FROM transaction_categories WHERE id = ? AND workspace_id = ?', catId, auth.workspaceId) as Record<string, unknown> | undefined;
 
   if (!existing) return fail('Category not found', 404);
 
@@ -86,9 +84,7 @@ export async function PUT(req: NextRequest, context: RouteContext) {
       if (!Number.isInteger(parsedParent) || parsedParent <= 0 || parsedParent === catId) {
         return fail('Invalid parentId', 400);
       }
-      const parentRow = db
-        .prepare('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-        .get(parsedParent, auth.workspaceId);
+      const parentRow = await db.get('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?', parsedParent, auth.workspaceId);
       if (!parentRow) return fail('Parent category not found in this workspace', 404);
       parentId = parsedParent;
     }
@@ -102,15 +98,13 @@ export async function PUT(req: NextRequest, context: RouteContext) {
     ? (body.isFavorite ? 1 : 0)
     : Number(existing.is_favorite);
 
-  db.prepare(`
+  await db.run(`
     UPDATE transaction_categories
     SET name = ?, type = ?, kind = ?, icon = ?, color = ?, parent_id = ?, sort_order = ?, is_favorite = ?
     WHERE id = ? AND workspace_id = ?
-  `).run(name, type, kind, icon, color, parentId, sortOrder, isFavorite, catId, auth.workspaceId);
+  `, name, type, kind, icon, color, parentId, sortOrder, isFavorite, catId, auth.workspaceId);
 
-  const updated = db
-    .prepare('SELECT * FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-    .get(catId, auth.workspaceId) as Record<string, unknown>;
+  const updated = await db.get('SELECT * FROM transaction_categories WHERE id = ? AND workspace_id = ?', catId, auth.workspaceId) as Record<string, unknown>;
 
   return ok(mapCategory(updated), 'Category updated');
 }
@@ -118,17 +112,15 @@ export async function PUT(req: NextRequest, context: RouteContext) {
 export const PATCH = PUT;
 
 export async function DELETE(req: NextRequest, context: RouteContext) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
   const catId = parseIntId(id);
   if (!catId) return fail('Invalid category id', 400);
 
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-    .run(catId, auth.workspaceId);
+  const db = await getDb();
+  const res = await db.run('DELETE FROM transaction_categories WHERE id = ? AND workspace_id = ?', catId, auth.workspaceId);
 
   if (Number(res.changes) === 0) {
     return fail('Category not found', 404);

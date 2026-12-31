@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { hashPassword } from '@/lib/auth/password';
 import { cookieOptions, createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import { getDb } from '@/lib/db/client';
+import { seedWorkspaceStarters } from '@/lib/db/seed';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -64,94 +65,107 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(new URL('/login?google=unverified', req.url));
     }
 
-    const db = getDb();
+    const db = await getDb();
     const email = profile.email.toLowerCase();
     const now = new Date().toISOString();
 
-    // Prevent duplicate accounts by matching either google_id or verified email.
-    let existing = db
-      .prepare('SELECT id, google_id, email_verified_at FROM users WHERE google_id = ? OR LOWER(email) = ?')
-      .get(profile.sub, email) as
-      | { id: number; google_id: string | null; email_verified_at: string | null }
-      | undefined;
+    const existing = await db.get<{ id: number; google_id: string | null; email_verified_at: string | null }>(
+      'SELECT id, google_id, email_verified_at FROM users WHERE google_id = ? OR LOWER(email) = ?',
+      profile.sub,
+      email
+    );
 
     let userId: number;
     if (existing) {
       userId = Number(existing.id);
-      db.prepare(`
-        UPDATE users
-        SET google_id = COALESCE(google_id, ?),
-            email_verified_at = COALESCE(email_verified_at, ?),
-            last_login_at = ?,
-            updated_at = ?
-        WHERE id = ?
-      `).run(profile.sub, now, now, now, userId);
+      await db.run(
+        `
+          UPDATE users
+          SET google_id = COALESCE(google_id, ?),
+              email_verified_at = COALESCE(email_verified_at, ?),
+              last_login_at = ?,
+              updated_at = ?
+          WHERE id = ?
+        `,
+        profile.sub,
+        now,
+        now,
+        now,
+        userId
+      );
     } else {
       const firstName = profile.given_name || profile.name?.split(/\s+/)[0] || 'Google';
       const lastName = profile.family_name || '';
       const fullName = profile.name || [firstName, lastName].filter(Boolean).join(' ');
       const baseHandle = (email.split('@')[0] || 'user').replace(/[^a-zA-Z0-9._-]/g, '');
       let username = `${baseHandle}@DTL.Id`;
-      const dup = db
-        .prepare('SELECT id FROM users WHERE LOWER(username) = ?')
-        .get(username.toLowerCase());
+      const dup = await db.get('SELECT id FROM users WHERE LOWER(username) = ?', username.toLowerCase());
       if (dup) {
         username = `${baseHandle}${randomBytes(2).toString('hex')}@DTL.Id`;
       }
 
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const res = db
-          .prepare(`
+      userId = await db.transaction(async (tx) => {
+        const res = await tx.run(
+          `
             INSERT INTO users (
               public_id, name, first_name, last_name, username, email, google_id,
               password_hash, role, requested_role, role_approval_status,
               email_verified_at, status, last_login_at, created_at, updated_at
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'admin', 'admin', 'approved', ?, 'active', ?, ?, ?)
-          `)
-          .run(
-            randomUUID(),
-            fullName,
-            firstName,
-            lastName,
-            username,
-            email,
-            profile.sub,
-            hashPassword(randomBytes(24).toString('hex')),
-            now,
-            now,
-            now,
-            now
-          );
-        userId = Number(res.lastInsertRowid);
+          `,
+          randomUUID(),
+          fullName,
+          firstName,
+          lastName,
+          username,
+          email,
+          profile.sub,
+          hashPassword(randomBytes(24).toString('hex')),
+          now,
+          now,
+          now,
+          now
+        );
+        const newUserId = Number(res.lastInsertRowid);
 
-        db.prepare(`
-          INSERT INTO user_settings (user_id, default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at)
-          VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'light', 0, 25, ?)
-        `).run(userId, now);
+        await tx.run(
+          `
+            INSERT INTO user_settings (user_id, default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at)
+            VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'light', 0, 25, ?)
+          `,
+          newUserId,
+          now
+        );
 
-        const wsRes = db
-          .prepare(`
+        const wsRes = await tx.run(
+          `
             INSERT INTO workspaces (public_id, name, type, owner_user_id, default_currency, created_at, updated_at)
             VALUES (?, 'Personal', 'personal', ?, 'IDR', ?, ?)
-          `)
-          .run(randomUUID(), userId, now, now);
+          `,
+          randomUUID(),
+          newUserId,
+          now,
+          now
+        );
         const wsId = Number(wsRes.lastInsertRowid);
 
-        db.prepare(`
-          INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at)
-          VALUES (?, ?, 'workspace_owner', 'active', ?)
-        `).run(wsId, userId, now);
+        await tx.run(
+          `
+            INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at)
+            VALUES (?, ?, 'workspace_owner', 'active', ?)
+          `,
+          wsId,
+          newUserId,
+          now
+        );
 
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
+        await seedWorkspaceStarters(tx, wsId, 'IDR', true);
+        return newUserId;
+      });
     }
 
-    const { token, expiresAt } = createSession(userId, undefined, db, { rememberMe: true });
+    const { token, expiresAt } = await createSession(userId, undefined, db, { rememberMe: true });
     const response = NextResponse.redirect(new URL('/', req.url));
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOptions(expiresAt));
     response.cookies.set('dtl_google_oauth_state', '', { path: '/', maxAge: 0 });

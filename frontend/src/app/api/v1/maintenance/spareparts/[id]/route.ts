@@ -7,27 +7,25 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid sparepart ID.', 400);
 
-  const db = getDb();
-  const row = db
-    .prepare(`
+  const db = await getDb();
+  const row = await db.get(`
       SELECT s.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
       FROM spareparts s
       JOIN maintenance_categories c ON c.id = s.category_id
       WHERE s.id = ? AND s.workspace_id = ?
-    `)
-    .get(id, auth.workspaceId) as Record<string, unknown> | undefined;
+    `, id, auth.workspaceId) as Record<string, unknown> | undefined;
 
   if (!row) return fail('Sparepart not found.', 404);
 
   const sparepart = mapSparepartRow(row);
-  const { transactions } = listMaintenanceTransactions(db, auth.workspaceId, {
+  const { transactions } = await listMaintenanceTransactions(db, auth.workspaceId, {
     search: sparepart.name,
     limit: 20,
   });
@@ -39,7 +37,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
 }
 
 export async function PATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -56,10 +54,8 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
     description?: unknown;
   } | null;
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT * FROM spareparts WHERE id = ? AND workspace_id = ?')
-    .get(id, auth.workspaceId) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const existing = await db.get('SELECT * FROM spareparts WHERE id = ? AND workspace_id = ?', id, auth.workspaceId) as Record<string, unknown> | undefined;
   if (!existing) return fail('Sparepart not found.', 404);
 
   const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : String(existing.name);
@@ -87,43 +83,39 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
         ? body.description.trim() || null
         : null;
 
-  const catCheck = db
-    .prepare('SELECT id FROM maintenance_categories WHERE id = ? AND workspace_id = ?')
-    .get(categoryId, auth.workspaceId);
+  const catCheck = await db.get('SELECT id FROM maintenance_categories WHERE id = ? AND workspace_id = ?', categoryId, auth.workspaceId);
   if (!catCheck) return fail('Selected category was not found.', 404);
 
-  db.prepare(`
+  await db.run(`
     UPDATE spareparts
     SET name = ?, icon = ?, category_id = ?, item_type = ?, unit = ?, min_stock = ?, description = ?, updated_at = ?
     WHERE id = ? AND workspace_id = ?
-  `).run(name, icon, categoryId, itemType, unit, minStock, description, new Date().toISOString(), id, auth.workspaceId);
+  `, name, icon, categoryId, itemType, unit, minStock, description, new Date().toISOString(), id, auth.workspaceId);
 
-  const updated = db
-    .prepare(`
+  const updated = await db.get(`
       SELECT s.*, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
       FROM spareparts s
       JOIN maintenance_categories c ON c.id = s.category_id
       WHERE s.id = ?
-    `)
-    .get(id) as Record<string, unknown>;
+    `, id) as Record<string, unknown>;
 
   return ok(mapSparepartRow(updated), 'Sparepart updated');
 }
 
+export const PUT = PATCH;
+
 export async function DELETE(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid sparepart ID.', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT id FROM spareparts WHERE id = ? AND workspace_id = ?')
-    .get(id, auth.workspaceId);
+  const db = await getDb();
+  const existing = await db.get('SELECT id FROM spareparts WHERE id = ? AND workspace_id = ?', id, auth.workspaceId);
   if (!existing) return fail('Sparepart not found.', 404);
 
-  db.prepare('DELETE FROM spareparts WHERE id = ? AND workspace_id = ?').run(id, auth.workspaceId);
+  await db.run('DELETE FROM spareparts WHERE id = ? AND workspace_id = ?', id, auth.workspaceId);
   return ok({ deleted: true }, 'Sparepart deleted');
 }

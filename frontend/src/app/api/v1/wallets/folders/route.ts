@@ -7,13 +7,11 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT id, workspace_id, name, sort_order FROM wallet_folders WHERE workspace_id = ? ORDER BY sort_order ASC, id ASC')
-    .all(auth.workspaceId) as Array<{ id: number; workspace_id: number; name: string; sort_order: number }>;
+  const db = await getDb();
+  const rows = await db.all('SELECT id, workspace_id, name, sort_order FROM wallet_folders WHERE workspace_id = ? ORDER BY sort_order ASC, id ASC', auth.workspaceId) as Array<{ id: number; workspace_id: number; name: string; sort_order: number }>;
 
   const folders: WalletFolder[] = rows.map((f) => ({
     id: Number(f.id),
@@ -26,7 +24,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as { name?: unknown; sortOrder?: unknown } | null;
@@ -38,11 +36,9 @@ export async function POST(req: NextRequest) {
   }
   const sortOrder = Number.isInteger(sortOrderRaw) ? sortOrderRaw : 0;
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
-  const res = db
-    .prepare('INSERT INTO wallet_folders (workspace_id, name, sort_order, created_at) VALUES (?, ?, ?, ?)')
-    .run(auth.workspaceId, name, sortOrder, now);
+  const res = await db.run('INSERT INTO wallet_folders (workspace_id, name, sort_order, created_at) VALUES (?, ?, ?, ?)', auth.workspaceId, name, sortOrder, now);
 
   const folder: WalletFolder = {
     id: Number(res.lastInsertRowid),

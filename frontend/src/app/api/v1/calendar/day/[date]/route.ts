@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest, context: { params: Promise<{ date: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { date: rawDate } = await context.params;
@@ -16,10 +16,9 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
     return fail('Invalid date format (expected YYYY-MM-DD)', 400);
   }
 
-  const db = getDb();
+  const db = await getDb();
 
-  const txRows = db
-    .prepare(`
+  const txRows = await db.all(`
       SELECT t.id, t.public_id, t.transaction_number, t.transaction_type,
              t.transfer_direction, t.adjustment_direction, t.description,
              t.amount_minor, t.currency_code, t.transaction_date, t.notes, t.status,
@@ -31,8 +30,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
       WHERE t.workspace_id = ? AND t.deleted_at IS NULL
         AND substr(t.transaction_date, 1, 10) = ?
       ORDER BY t.transaction_date DESC, t.id DESC
-    `)
-    .all(auth.workspaceId, date) as Array<Record<string, unknown>>;
+    `, auth.workspaceId, date) as Array<Record<string, unknown>>;
 
   const transactions = txRows.map((t) => ({
     id: Number(t.id),
@@ -54,8 +52,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
     categoryIcon: t.category_icon ? String(t.category_icon) : null,
   }));
 
-  const recurringRows = db
-    .prepare(`
+  const recurringRows = await db.all(`
       SELECT r.id, r.title, r.transaction_type, r.amount_minor, r.currency_code,
              r.frequency, r.next_execution_date, w.name AS wallet_name
       FROM recurring_transactions r
@@ -63,28 +60,23 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
       WHERE r.workspace_id = ? AND r.status = 'active'
         AND substr(r.next_execution_date, 1, 10) = ?
       ORDER BY r.id ASC
-    `)
-    .all(auth.workspaceId, date) as Array<Record<string, unknown>>;
+    `, auth.workspaceId, date) as Array<Record<string, unknown>>;
 
-  const debtRows = db
-    .prepare(`
+  const debtRows = await db.all(`
       SELECT id, record_kind, counterparty_name, outstanding_amount_minor, due_date, status
       FROM debts
       WHERE workspace_id = ? AND status != 'settled' AND due_date IS NOT NULL
         AND substr(due_date, 1, 10) = ?
       ORDER BY id ASC
-    `)
-    .all(auth.workspaceId, date) as Array<Record<string, unknown>>;
+    `, auth.workspaceId, date) as Array<Record<string, unknown>>;
 
   const dayNum = Number(date.slice(8, 10));
-  const installmentRows = db
-    .prepare(`
+  const installmentRows = await db.all(`
       SELECT i.id, i.name, i.installment_amount_minor, i.remaining_installments, i.due_day, w.name AS wallet_name
       FROM installments i
       JOIN wallets w ON w.id = i.wallet_id
       WHERE i.workspace_id = ? AND i.status = 'active' AND i.due_day = ?
-    `)
-    .all(auth.workspaceId, dayNum) as Array<Record<string, unknown>>;
+    `, auth.workspaceId, dayNum) as Array<Record<string, unknown>>;
 
   const bills = [
     ...recurringRows.map((r) => ({
@@ -126,7 +118,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ date: s
   const expenseMinor = transactions
     .filter((t) => t.transactionType === 'expense')
     .reduce((acc, t) => acc + t.amountMinor, 0);
-  const vehicleEvents = getVehicleCalendarEvents(db, auth.workspaceId, date, date);
+  const vehicleEvents = await getVehicleCalendarEvents(db, auth.workspaceId, date, date);
 
   return ok({
     date,

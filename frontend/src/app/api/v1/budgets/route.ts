@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireAuth, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
-import { todayJakartaISO, toMinor } from '@/lib/finance/money';
+import { todayJakartaISO } from '@/lib/finance/money';
 import type { BudgetCategoryItem, BudgetRecord } from '@/types/finance';
 
 export const runtime = 'nodejs';
@@ -29,10 +29,10 @@ function computeRemainingDays(startDate: string, endDate: string): number {
 }
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
+  const db = await getDb();
   const statusFilter = req.nextUrl.searchParams.get('status');
   const clauses = ['workspace_id = ?'];
   const params: Array<string | number> = [auth.workspaceId];
@@ -41,53 +41,47 @@ export async function GET(req: NextRequest) {
     params.push(statusFilter);
   }
 
-  const budgetRows = db
-    .prepare(`
+  const budgetRows = await db.all<Record<string, unknown>>(
+    `
       SELECT id, workspace_id, name, budget_type, period_type, start_date, end_date,
              total_limit_minor, currency_code, alert_threshold, status, created_at
       FROM budgets
       WHERE ${clauses.join(' AND ')}
       ORDER BY start_date DESC, id DESC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `,
+    ...params
+  );
 
-  const catAllocStmt = db.prepare(`
-    SELECT bc.category_id, bc.limit_amount_minor,
-           c.name AS category_name, c.icon AS category_icon
-    FROM budget_categories bc
-    JOIN transaction_categories c ON c.id = bc.category_id
-    WHERE bc.budget_id = ?
-    ORDER BY bc.limit_amount_minor DESC, c.name ASC
-  `);
-
-  const spentByCatStmt = db.prepare(`
-    SELECT COALESCE(category_id, 0) AS category_id,
-           SUM(amount_minor) AS spent_minor
-    FROM transactions
-    WHERE workspace_id = ? AND deleted_at IS NULL AND transaction_type = 'expense'
-      AND substr(transaction_date, 1, 10) BETWEEN ? AND ?
-    GROUP BY COALESCE(category_id, 0)
-  `);
-
-  const unbudgetedCatStmt = db.prepare(`
-    SELECT id, name, icon FROM transaction_categories WHERE workspace_id = ?
-  `);
+  const catMetaRows = await db.all<{ id: number; name: string; icon: string }>(
+    'SELECT id, name, icon FROM transaction_categories WHERE workspace_id = ?',
+    auth.workspaceId
+  );
   const catMetaMap = new Map<number, { name: string; icon: string }>();
-  for (const row of unbudgetedCatStmt.all(auth.workspaceId) as Array<{ id: number; name: string; icon: string }>) {
+  for (const row of catMetaRows) {
     catMetaMap.set(Number(row.id), { name: row.name, icon: row.icon });
   }
 
-  const budgets: BudgetRecord[] = budgetRows.map((b) => {
+  const budgets: BudgetRecord[] = [];
+  for (const b of budgetRows) {
     const budgetId = Number(b.id);
     const startDate = String(b.start_date).slice(0, 10);
     const endDate = String(b.end_date).slice(0, 10);
     const totalLimitMinor = Number(b.total_limit_minor);
     const alertThreshold = Number(b.alert_threshold ?? 80);
 
-    const spentRows = spentByCatStmt.all(auth.workspaceId, startDate, endDate) as Array<{
-      category_id: number;
-      spent_minor: number;
-    }>;
+    const spentRows = await db.all<{ category_id: number; spent_minor: number }>(
+      `
+        SELECT COALESCE(category_id, 0) AS category_id,
+               SUM(amount_minor) AS spent_minor
+        FROM transactions
+        WHERE workspace_id = ? AND deleted_at IS NULL AND transaction_type = 'expense'
+          AND substr(transaction_date, 1, 10) BETWEEN ? AND ?
+        GROUP BY COALESCE(category_id, 0)
+      `,
+      auth.workspaceId,
+      startDate,
+      endDate
+    );
     const spentMap = new Map<number, number>();
     let totalSpentMinor = 0;
     for (const s of spentRows) {
@@ -96,12 +90,22 @@ export async function GET(req: NextRequest) {
       totalSpentMinor += amt;
     }
 
-    const allocRows = catAllocStmt.all(budgetId) as Array<{
+    const allocRows = await db.all<{
       category_id: number;
       limit_amount_minor: number;
       category_name: string;
       category_icon: string;
-    }>;
+    }>(
+      `
+        SELECT bc.category_id, bc.limit_amount_minor,
+               c.name AS category_name, c.icon AS category_icon
+        FROM budget_categories bc
+        JOIN transaction_categories c ON c.id = bc.category_id
+        WHERE bc.budget_id = ?
+        ORDER BY bc.limit_amount_minor DESC, c.name ASC
+      `,
+      budgetId
+    );
 
     const allocatedIds = new Set<number>();
     const categories: BudgetCategoryItem[] = allocRows.map((a) => {
@@ -123,7 +127,6 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // Include any expense categories that had spending during the period without an explicit limit.
     for (const [catId, spentMinor] of spentMap.entries()) {
       if (allocatedIds.has(catId) || spentMinor <= 0) continue;
       const meta = catMetaMap.get(catId);
@@ -147,7 +150,7 @@ export async function GET(req: NextRequest) {
         : 0;
     const percentage = totalLimitMinor > 0 ? Math.round((totalSpentMinor / totalLimitMinor) * 1000) / 10 : 0;
 
-    return {
+    budgets.push({
       id: budgetId,
       workspaceId: Number(b.workspace_id),
       name: String(b.name),
@@ -163,8 +166,8 @@ export async function GET(req: NextRequest) {
       status: computeStatus(totalSpentMinor, totalLimitMinor, alertThreshold),
       alertThreshold,
       categories,
-    };
-  });
+    });
+  }
 
   return ok(budgets);
 }
@@ -176,13 +179,14 @@ interface CreateBudgetBody {
   startDate?: string;
   endDate?: string;
   totalLimit?: number;
+  totalLimitMinor?: number;
   alertThreshold?: number;
   currencyCode?: string;
-  categories?: Array<{ categoryId: number; limitAmount: number }>;
+  categories?: Array<{ categoryId: number; limitAmount?: number; limitAmountMinor?: number }>;
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CreateBudgetBody | null;
@@ -191,7 +195,7 @@ export async function POST(req: NextRequest) {
   const name = (body.name ?? '').trim();
   const startDate = (body.startDate ?? '').trim().slice(0, 10);
   const endDate = (body.endDate ?? '').trim().slice(0, 10);
-  const totalLimit = Number(body.totalLimit ?? 0);
+  const totalLimitMinor = resolveMinorAmount(body.totalLimitMinor, body.totalLimit) ?? 0;
   const alertThreshold = Math.max(1, Math.min(100, Number(body.alertThreshold ?? 80)));
 
   if (!name) return fail('Budget name is required', 400);
@@ -199,7 +203,7 @@ export async function POST(req: NextRequest) {
     return fail('Valid startDate and endDate (YYYY-MM-DD) are required', 400);
   }
   if (endDate < startDate) return fail('endDate must be on or after startDate', 400);
-  if (!Number.isFinite(totalLimit) || totalLimit <= 0) {
+  if (!Number.isFinite(totalLimitMinor) || totalLimitMinor <= 0) {
     return fail('totalLimit must be greater than zero', 400);
   }
 
@@ -209,50 +213,57 @@ export async function POST(req: NextRequest) {
   const periodType = allowedPeriodTypes.has(body.periodType ?? '') ? body.periodType! : 'monthly';
   const currencyCode = (body.currencyCode ?? auth.user.defaultCurrency ?? 'IDR').toUpperCase();
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
-  db.exec('BEGIN IMMEDIATE');
   try {
-    const res = db
-      .prepare(`
-        INSERT INTO budgets (
-          workspace_id, name, budget_type, period_type, start_date, end_date,
-          total_limit_minor, currency_code, alert_threshold, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-      `)
-      .run(
+    const budgetId = await db.transaction(async (tx) => {
+      const res = await tx.run(
+        `
+          INSERT INTO budgets (
+            workspace_id, name, budget_type, period_type, start_date, end_date,
+            total_limit_minor, currency_code, alert_threshold, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+        `,
         auth.workspaceId,
         name,
         budgetType,
         periodType,
         startDate,
         endDate,
-        toMinor(totalLimit),
+        totalLimitMinor,
         currencyCode,
         alertThreshold,
         now
       );
 
-    const budgetId = Number(res.lastInsertRowid);
-    if (Array.isArray(body.categories) && body.categories.length > 0) {
-      const checkCat = db.prepare('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?');
-      const insCat = db.prepare(`
-        INSERT OR REPLACE INTO budget_categories (budget_id, category_id, limit_amount_minor)
-        VALUES (?, ?, ?)
-      `);
-      for (const item of body.categories) {
-        const catId = Number(item.categoryId);
-        const amt = Number(item.limitAmount);
-        if (!Number.isInteger(catId) || catId <= 0 || !Number.isFinite(amt) || amt <= 0) continue;
-        if (!checkCat.get(catId, auth.workspaceId)) continue;
-        insCat.run(budgetId, catId, toMinor(amt));
+      const newId = Number(res.lastInsertRowid);
+      if (Array.isArray(body.categories) && body.categories.length > 0) {
+        for (const item of body.categories) {
+          const catId = Number(item.categoryId);
+          const amtMinor = resolveMinorAmount(item.limitAmountMinor, item.limitAmount) ?? 0;
+          if (!Number.isInteger(catId) || catId <= 0 || !Number.isFinite(amtMinor) || amtMinor <= 0) continue;
+          const catExists = await tx.get(
+            'SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?',
+            catId,
+            auth.workspaceId
+          );
+          if (!catExists) continue;
+          await tx.run(
+            `
+              INSERT OR REPLACE INTO budget_categories (budget_id, category_id, limit_amount_minor)
+              VALUES (?, ?, ?)
+            `,
+            newId,
+            catId,
+            amtMinor
+          );
+        }
       }
-    }
+      return newId;
+    });
 
-    db.exec('COMMIT');
     return ok({ id: budgetId }, 'Budget created', 201);
   } catch (err) {
-    db.exec('ROLLBACK');
     return fail(err instanceof Error ? err.message : 'Failed to create budget', 500);
   }
 }

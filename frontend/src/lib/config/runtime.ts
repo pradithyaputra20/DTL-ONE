@@ -21,6 +21,42 @@ export function isExternalLaravelBackendEnabled(): boolean {
   return Boolean(getLaravelApiUrl());
 }
 
+export interface TursoConfig {
+  url: string;
+  authToken?: string;
+}
+
+export function getTursoConfig(): TursoConfig | null {
+  const candidates = [
+    process.env.TURSO_DATABASE_URL?.trim(),
+    process.env.LIBSQL_URL?.trim(),
+    process.env.DATABASE_URL?.trim(),
+  ];
+  const rawUrl = candidates.find(
+    (c) =>
+      c &&
+      (c.startsWith('libsql://') ||
+        c.startsWith('https://') && c.includes('.turso.io') ||
+        c.startsWith('http://127.0.0.1') ||
+        c.startsWith('http://localhost'))
+  );
+  if (!rawUrl) return null;
+  const authToken =
+    process.env.TURSO_AUTH_TOKEN?.trim() ||
+    process.env.LIBSQL_AUTH_TOKEN?.trim() ||
+    undefined;
+  return { url: rawUrl, authToken };
+}
+
+export type StorageMode = 'laravel' | 'turso' | 'local_sqlite' | 'ephemeral_tmp';
+
+export function getStorageMode(): StorageMode {
+  if (isExternalLaravelBackendEnabled()) return 'laravel';
+  if (getTursoConfig()) return 'turso';
+  if (isServerlessReadOnlyEnv()) return 'ephemeral_tmp';
+  return 'local_sqlite';
+}
+
 export function isServerlessReadOnlyEnv(): boolean {
   return (
     process.env.VERCEL === '1' ||

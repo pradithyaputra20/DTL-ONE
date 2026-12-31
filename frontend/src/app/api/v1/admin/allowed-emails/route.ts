@@ -6,18 +6,14 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
   if (auth.user.role !== 'super_admin') {
     return fail('Super Admin access required.', 403);
   }
 
-  const db = getDb();
-  const rows = db
-    .prepare(
-      'SELECT id, email, invitation_status, invited_role, expires_at, created_at FROM allowed_emails ORDER BY id DESC'
-    )
-    .all() as Array<Record<string, unknown>>;
+  const db = await getDb();
+  const rows = await db.all('SELECT id, email, invitation_status, invited_role, expires_at, created_at FROM allowed_emails ORDER BY id DESC') as Array<Record<string, unknown>>;
 
   return ok(
     rows.map((r) => ({
@@ -32,7 +28,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
   if (auth.user.role !== 'super_admin') {
     return fail('Super Admin access required.', 403);
@@ -49,17 +45,15 @@ export async function POST(req: NextRequest) {
     return fail('Enter a valid email address.', 400);
   }
 
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
   const expiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString();
 
   try {
-    const res = db
-      .prepare(`
+    const res = await db.run(`
         INSERT INTO allowed_emails (email, invitation_status, invited_role, invited_by, expires_at, created_at)
         VALUES (?, 'invited', ?, ?, ?, ?)
-      `)
-      .run(email, invitedRole, auth.user.id, expiresAt, now);
+      `, email, invitedRole, auth.user.id, expiresAt, now);
 
     return ok(
       {
@@ -79,7 +73,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
   if (auth.user.role !== 'super_admin') {
     return fail('Super Admin access required.', 403);
@@ -90,7 +84,7 @@ export async function DELETE(req: NextRequest) {
     return fail('Valid allowlist id is required.', 400);
   }
 
-  const db = getDb();
-  db.prepare('DELETE FROM allowed_emails WHERE id = ?').run(idParam);
+  const db = await getDb();
+  await db.run('DELETE FROM allowed_emails WHERE id = ?', idParam);
   return ok({ deleted: true }, 'Email removed from allowlist');
 }

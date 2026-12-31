@@ -1,44 +1,48 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireAuth, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
-import { todayJakartaISO, toMinor } from '@/lib/finance/money';
+import { todayJakartaISO } from '@/lib/finance/money';
 import type { SplitBillRecord } from '@/types/finance';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all<Record<string, unknown>>(
+    `
       SELECT id, workspace_id, title, split_method, total_amount_minor, currency_code,
              paid_by, bill_date, status, created_at
       FROM split_bills
       WHERE workspace_id = ?
       ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, bill_date DESC, id DESC
-    `)
-    .all(auth.workspaceId) as Array<Record<string, unknown>>;
+    `,
+    auth.workspaceId
+  );
 
-  const partStmt = db.prepare(`
-    SELECT id, participant_name, share_amount_minor, paid_amount_minor, settlement_status
-    FROM split_bill_participants
-    WHERE split_bill_id = ?
-    ORDER BY id ASC
-  `);
-
-  const bills: SplitBillRecord[] = rows.map((r) => {
+  const bills: SplitBillRecord[] = [];
+  for (const r of rows) {
     const id = Number(r.id);
-    const participants = (partStmt.all(id) as Array<Record<string, unknown>>).map((p) => ({
+    const partRows = await db.all<Record<string, unknown>>(
+      `
+        SELECT id, participant_name, share_amount_minor, paid_amount_minor, settlement_status
+        FROM split_bill_participants
+        WHERE split_bill_id = ?
+        ORDER BY id ASC
+      `,
+      id
+    );
+    const participants = partRows.map((p) => ({
       id: Number(p.id),
       participantName: String(p.participant_name),
       shareAmountMinor: Number(p.share_amount_minor),
       paidAmountMinor: Number(p.paid_amount_minor),
       settlementStatus: String(p.settlement_status) as 'unpaid' | 'partial' | 'settled',
     }));
-    return {
+    bills.push({
       id,
       workspaceId: Number(r.workspace_id),
       title: String(r.title),
@@ -49,8 +53,8 @@ export async function GET(req: NextRequest) {
       billDate: String(r.bill_date).slice(0, 10),
       status: r.status === 'settled' ? 'settled' : 'open',
       participants,
-    };
-  });
+    });
+  }
 
   return ok(bills);
 }
@@ -58,6 +62,7 @@ export async function GET(req: NextRequest) {
 interface ParticipantInput {
   name?: string;
   shareAmount?: number;
+  shareAmountMinor?: number;
   percentage?: number;
   settled?: boolean;
 }
@@ -66,6 +71,7 @@ interface CreateSplitBillBody {
   title?: string;
   splitMethod?: 'equal' | 'custom' | 'percentage' | 'item_based';
   totalAmount?: number;
+  totalAmountMinor?: number;
   currencyCode?: string;
   paidBy?: string;
   billDate?: string;
@@ -73,14 +79,14 @@ interface CreateSplitBillBody {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CreateSplitBillBody | null;
   if (!body) return fail('Invalid JSON body', 400);
 
   const title = (body.title ?? '').trim();
-  const totalAmount = Number(body.totalAmount ?? 0);
+  const totalMinor = resolveMinorAmount(body.totalAmountMinor, body.totalAmount) ?? 0;
   const splitMethod =
     body.splitMethod === 'custom' || body.splitMethod === 'percentage' || body.splitMethod === 'item_based'
       ? body.splitMethod
@@ -93,7 +99,7 @@ export async function POST(req: NextRequest) {
     : [];
 
   if (!title) return fail('Split bill title is required', 400);
-  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+  if (!Number.isFinite(totalMinor) || totalMinor <= 0) {
     return fail('totalAmount must be greater than zero', 400);
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(billDate)) {
@@ -103,7 +109,6 @@ export async function POST(req: NextRequest) {
     return fail('At least two participants are required', 400);
   }
 
-  const totalMinor = toMinor(totalAmount);
   const calculated: Array<{ name: string; shareMinor: number; paidMinor: number; status: 'unpaid' | 'settled' }> = [];
 
   if (splitMethod === 'equal') {
@@ -134,11 +139,10 @@ export async function POST(req: NextRequest) {
   } else {
     for (const p of rawParticipants) {
       const name = p.name!.trim();
-      const shareVal = Number(p.shareAmount ?? 0);
-      if (!Number.isFinite(shareVal) || shareVal < 0) {
+      const shareMinor = resolveMinorAmount(p.shareAmountMinor, p.shareAmount) ?? 0;
+      if (!Number.isFinite(shareMinor) || shareMinor < 0) {
         return fail('Custom participant share amounts must be non-negative numbers', 400);
       }
-      const shareMinor = toMinor(shareVal);
       const settled = Boolean(p.settled) || name.toLowerCase() === paidBy.toLowerCase();
       calculated.push({ name, shareMinor, paidMinor: settled ? shareMinor : 0, status: settled ? 'settled' : 'unpaid' });
     }
@@ -147,17 +151,16 @@ export async function POST(req: NextRequest) {
   const allSettled = calculated.every((c) => c.status === 'settled');
   const now = new Date().toISOString();
 
-  const db = getDb();
-  db.exec('BEGIN IMMEDIATE');
+  const db = await getDb();
   try {
-    const res = db
-      .prepare(`
-        INSERT INTO split_bills (
-          workspace_id, title, split_method, total_amount_minor, currency_code,
-          paid_by, bill_date, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
+    const splitBillId = await db.transaction(async (tx) => {
+      const res = await tx.run(
+        `
+          INSERT INTO split_bills (
+            workspace_id, title, split_method, total_amount_minor, currency_code,
+            paid_by, bill_date, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
         auth.workspaceId,
         title,
         splitMethod,
@@ -169,20 +172,26 @@ export async function POST(req: NextRequest) {
         now
       );
 
-    const splitBillId = Number(res.lastInsertRowid);
-    const insPart = db.prepare(`
-      INSERT INTO split_bill_participants (
-        split_bill_id, participant_name, share_amount_minor, paid_amount_minor, settlement_status
-      ) VALUES (?, ?, ?, ?, ?)
-    `);
-    for (const p of calculated) {
-      insPart.run(splitBillId, p.name, p.shareMinor, p.paidMinor, p.status);
-    }
+      const newId = Number(res.lastInsertRowid);
+      for (const p of calculated) {
+        await tx.run(
+          `
+            INSERT INTO split_bill_participants (
+              split_bill_id, participant_name, share_amount_minor, paid_amount_minor, settlement_status
+            ) VALUES (?, ?, ?, ?, ?)
+          `,
+          newId,
+          p.name,
+          p.shareMinor,
+          p.paidMinor,
+          p.status
+        );
+      }
+      return newId;
+    });
 
-    db.exec('COMMIT');
     return ok({ id: splitBillId, status: allSettled ? 'settled' : 'open' }, 'Split bill created', 201);
   } catch (err) {
-    db.exec('ROLLBACK');
     return fail(err instanceof Error ? err.message : 'Failed to create split bill', 500);
   }
 }

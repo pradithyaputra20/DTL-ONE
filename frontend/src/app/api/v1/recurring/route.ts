@@ -1,20 +1,20 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireAuth, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
-import { todayJakartaISO, toMinor } from '@/lib/finance/money';
+import { todayJakartaISO } from '@/lib/finance/money';
 import type { InstallmentRecord, RecurringRecord } from '@/types/finance';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
+  const db = await getDb();
 
-  const recRows = db
-    .prepare(`
+  const recRows = await db.all<Record<string, unknown>>(
+    `
       SELECT r.id, r.workspace_id, r.title, r.transaction_type, r.wallet_id, w.name AS wallet_name,
              r.category_id, c.name AS category_name, r.amount_minor, r.currency_code,
              r.frequency, r.interval_value, r.start_date, r.next_execution_date,
@@ -24,8 +24,9 @@ export async function GET(req: NextRequest) {
       LEFT JOIN transaction_categories c ON c.id = r.category_id
       WHERE r.workspace_id = ?
       ORDER BY CASE WHEN r.status = 'active' THEN 0 ELSE 1 END, r.next_execution_date ASC, r.id DESC
-    `)
-    .all(auth.workspaceId) as Array<Record<string, unknown>>;
+    `,
+    auth.workspaceId
+  );
 
   const recurring: RecurringRecord[] = recRows.map((r) => ({
     id: Number(r.id),
@@ -46,8 +47,8 @@ export async function GET(req: NextRequest) {
     status: r.status === 'paused' ? 'paused' : 'active',
   }));
 
-  const instRows = db
-    .prepare(`
+  const instRows = await db.all<Record<string, unknown>>(
+    `
       SELECT i.id, i.workspace_id, i.name, i.wallet_id, w.name AS wallet_name,
              i.principal_amount_minor, i.interest_rate, i.total_installments,
              i.installment_amount_minor, i.remaining_installments, i.start_date,
@@ -56,8 +57,9 @@ export async function GET(req: NextRequest) {
       JOIN wallets w ON w.id = i.wallet_id
       WHERE i.workspace_id = ?
       ORDER BY CASE WHEN i.status = 'active' THEN 0 ELSE 1 END, i.due_day ASC, i.id DESC
-    `)
-    .all(auth.workspaceId) as Array<Record<string, unknown>>;
+    `,
+    auth.workspaceId
+  );
 
   const installments: InstallmentRecord[] = instRows.map((i) => ({
     id: Number(i.id),
@@ -80,30 +82,31 @@ export async function GET(req: NextRequest) {
 
 interface CreateRecurringBody {
   kind?: 'recurring' | 'installment';
-  // Recurring fields
   title?: string;
   transactionType?: 'income' | 'expense';
   walletId?: number;
   categoryId?: number | null;
   amount?: number;
+  amountMinor?: number;
   currencyCode?: string;
   frequency?: 'daily' | 'weekly' | 'monthly' | 'yearly';
   intervalValue?: number;
   startDate?: string;
   nextExecutionDate?: string;
   confirmationRequired?: boolean;
-  // Installment fields
   name?: string;
   principalAmount?: number;
+  principalAmountMinor?: number;
   interestRate?: number;
   totalInstallments?: number;
   installmentAmount?: number;
+  installmentAmountMinor?: number;
   remainingInstallments?: number;
   dueDay?: number;
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CreateRecurringBody | null;
@@ -115,24 +118,27 @@ export async function POST(req: NextRequest) {
     return fail('Valid walletId is required', 400);
   }
 
-  const db = getDb();
-  const wallet = db
-    .prepare('SELECT id, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-    .get(walletId, auth.workspaceId) as { id: number; currency_code: string } | undefined;
+  const db = await getDb();
+  const wallet = await db.get<{ id: number; currency_code: string }>(
+    'SELECT id, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1',
+    walletId,
+    auth.workspaceId
+  );
   if (!wallet) return fail('Wallet not found in active workspace', 404);
 
   const now = new Date().toISOString();
 
   if (kind === 'installment') {
     const name = (body.name ?? body.title ?? '').trim();
-    const principalAmount = Number(body.principalAmount ?? 0);
+    const principalMinor = resolveMinorAmount(body.principalAmountMinor, body.principalAmount) ?? 0;
     const interestRate = Number(body.interestRate ?? 0);
     const totalInstallments = Math.floor(Number(body.totalInstallments ?? 0));
-    const installmentAmount =
-      body.installmentAmount !== undefined && Number(body.installmentAmount) > 0
-        ? Number(body.installmentAmount)
+    const resolvedInst = resolveMinorAmount(body.installmentAmountMinor, body.installmentAmount);
+    const installmentMinor =
+      resolvedInst !== undefined && resolvedInst > 0
+        ? resolvedInst
         : totalInstallments > 0
-          ? principalAmount / totalInstallments
+          ? Math.round(principalMinor / totalInstallments)
           : 0;
     const remainingInstallments =
       body.remainingInstallments !== undefined
@@ -142,13 +148,13 @@ export async function POST(req: NextRequest) {
     const dueDay = Math.max(1, Math.min(31, Math.floor(Number(body.dueDay ?? 5))));
 
     if (!name) return fail('Installment name is required', 400);
-    if (!Number.isFinite(principalAmount) || principalAmount <= 0) {
+    if (!Number.isFinite(principalMinor) || principalMinor <= 0) {
       return fail('principalAmount must be greater than zero', 400);
     }
     if (!Number.isInteger(totalInstallments) || totalInstallments <= 0) {
       return fail('totalInstallments must be at least 1', 400);
     }
-    if (!Number.isFinite(installmentAmount) || installmentAmount <= 0) {
+    if (!Number.isFinite(installmentMinor) || installmentMinor <= 0) {
       return fail('installmentAmount must be greater than zero', 400);
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
@@ -156,35 +162,34 @@ export async function POST(req: NextRequest) {
     }
 
     const status = remainingInstallments === 0 ? 'completed' : 'active';
-    const res = db
-      .prepare(`
+    const res = await db.run(
+      `
         INSERT INTO installments (
           workspace_id, name, wallet_id, principal_amount_minor, interest_rate,
           total_installments, installment_amount_minor, remaining_installments,
           start_date, due_day, status, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      .run(
-        auth.workspaceId,
-        name,
-        walletId,
-        toMinor(principalAmount),
-        interestRate,
-        totalInstallments,
-        toMinor(installmentAmount),
-        remainingInstallments,
-        startDate,
-        dueDay,
-        status,
-        now
-      );
+      `,
+      auth.workspaceId,
+      name,
+      walletId,
+      principalMinor,
+      interestRate,
+      totalInstallments,
+      installmentMinor,
+      remainingInstallments,
+      startDate,
+      dueDay,
+      status,
+      now
+    );
 
     return ok({ id: Number(res.lastInsertRowid), kind: 'installment' }, 'Installment created', 201);
   }
 
   const title = (body.title ?? body.name ?? '').trim();
   const transactionType = body.transactionType === 'income' ? 'income' : 'expense';
-  const amount = Number(body.amount ?? 0);
+  const amountMinor = resolveMinorAmount(body.amountMinor, body.amount) ?? 0;
   const allowedFreq = new Set(['daily', 'weekly', 'monthly', 'yearly']);
   const frequency = allowedFreq.has(body.frequency ?? '') ? body.frequency! : 'monthly';
   const intervalValue = Math.max(1, Math.floor(Number(body.intervalValue ?? 1)));
@@ -195,7 +200,7 @@ export async function POST(req: NextRequest) {
   const currencyCode = (body.currencyCode ?? wallet.currency_code ?? 'IDR').toUpperCase();
 
   if (!title) return fail('Recurring title is required', 400);
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
     return fail('amount must be greater than zero', 400);
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(nextExecutionDate)) {
@@ -203,35 +208,36 @@ export async function POST(req: NextRequest) {
   }
 
   if (categoryId) {
-    const cat = db
-      .prepare('SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?')
-      .get(categoryId, auth.workspaceId);
+    const cat = await db.get(
+      'SELECT id FROM transaction_categories WHERE id = ? AND workspace_id = ?',
+      categoryId,
+      auth.workspaceId
+    );
     if (!cat) return fail('Category not found in active workspace', 404);
   }
 
-  const res = db
-    .prepare(`
+  const res = await db.run(
+    `
       INSERT INTO recurring_transactions (
         workspace_id, title, transaction_type, wallet_id, category_id, amount_minor,
         currency_code, frequency, interval_value, start_date, next_execution_date,
         confirmation_required, status, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-    `)
-    .run(
-      auth.workspaceId,
-      title,
-      transactionType,
-      walletId,
-      categoryId,
-      toMinor(amount),
-      currencyCode,
-      frequency,
-      intervalValue,
-      startDate,
-      nextExecutionDate,
-      confirmationRequired,
-      now
-    );
+    `,
+    auth.workspaceId,
+    title,
+    transactionType,
+    walletId,
+    categoryId,
+    amountMinor,
+    currencyCode,
+    frequency,
+    intervalValue,
+    startDate,
+    nextExecutionDate,
+    confirmationRequired,
+    now
+  );
 
   return ok({ id: Number(res.lastInsertRowid), kind: 'recurring' }, 'Recurring bill created', 201);
 }

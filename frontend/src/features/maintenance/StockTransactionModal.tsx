@@ -60,7 +60,7 @@ export function StockTransactionModal({
   defaultVehicleId?: number;
   defaultSparepartId?: number;
 }) {
-  const { notify } = useAppContext();
+  const { notify, bumpDataVersion } = useAppContext();
   const [categories, setCategories] = useState<MaintenanceCategoryRecord[]>([]);
   const [spareparts, setSpareparts] = useState<SparepartRecord[]>([]);
   const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
@@ -214,6 +214,7 @@ export function StockTransactionModal({
         return;
       }
       notify('Stock In recorded successfully.', 'success');
+      bumpDataVersion();
       onSuccess();
       onClose();
       return;
@@ -292,6 +293,7 @@ export function StockTransactionModal({
       return;
     }
     notify('Stock Out recorded successfully.', 'success');
+    bumpDataVersion();
     onSuccess();
     onClose();
   };

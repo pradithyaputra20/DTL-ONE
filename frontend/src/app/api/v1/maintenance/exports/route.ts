@@ -16,20 +16,19 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const sp = req.nextUrl.searchParams;
   const scope = sp.get('scope') ?? 'history';
-  const db = getDb();
+  const db = await getDb();
 
   if (scope === 'vehicle') {
     const vehicleId = Number(sp.get('vehicleId'));
     if (!Number.isInteger(vehicleId) || vehicleId <= 0) {
       return fail('Valid vehicleId is required for vehicle export.', 400);
     }
-    const vRow = db
-      .prepare(`
+    const vRow = await db.get(`
         SELECT v.*,
                COUNT(DISTINCT t.id) AS total_maintenance_count,
                COALESCE(SUM(mi.quantity), 0) AS total_quantity_used
@@ -38,12 +37,11 @@ export async function GET(req: NextRequest) {
         LEFT JOIN maintenance_transaction_items mi ON mi.transaction_id = t.id
         WHERE v.id = ? AND v.workspace_id = ?
         GROUP BY v.id
-      `)
-      .get(vehicleId, auth.workspaceId) as Record<string, unknown> | undefined;
+      `, vehicleId, auth.workspaceId) as Record<string, unknown> | undefined;
     if (!vRow) return fail('Vehicle not found.', 404);
 
     const vehicle = mapVehicleRow(vRow);
-    const { transactions } = listMaintenanceTransactions(db, auth.workspaceId, {
+    const { transactions } = await listMaintenanceTransactions(db, auth.workspaceId, {
       vehicleId,
       type: 'stock_out',
       search: sp.get('search') ?? undefined,
@@ -69,7 +67,7 @@ export async function GET(req: NextRequest) {
       gRaw === 'daily' || gRaw === 'weekly' || gRaw === 'monthly' || gRaw === 'custom'
         ? gRaw
         : 'monthly';
-    const report = getMaintenanceReport(db, auth.workspaceId, {
+    const report = await getMaintenanceReport(db, auth.workspaceId, {
       granularity,
       startDate: sp.get('startDate') ?? undefined,
       endDate: sp.get('endDate') ?? undefined,
@@ -87,7 +85,7 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const { transactions } = listMaintenanceTransactions(db, auth.workspaceId, {
+  const { transactions } = await listMaintenanceTransactions(db, auth.workspaceId, {
     search: sp.get('search') ?? undefined,
     type: sp.get('type') ?? undefined,
     categoryId: sp.get('categoryId') ? Number(sp.get('categoryId')) : undefined,

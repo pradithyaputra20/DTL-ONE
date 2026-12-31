@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/api/http';
 import { generateActionToken } from '@/lib/auth/tokens';
 import { getDb } from '@/lib/db/client';
+import { getEmailConfigStatus, sendPasswordResetEmail } from '@/lib/mail/mailer';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,10 +25,12 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const db = getDb();
-  const userRow = db
-    .prepare('SELECT id, email, status FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?')
-    .get(raw, raw) as { id: number; email: string; status: string } | undefined;
+  const db = await getDb();
+  const userRow = await db.get<{ id: number; email: string; status: string }>(
+    'SELECT id, email, status FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?',
+    raw,
+    raw
+  );
 
   let resetPreviewUrl: string | undefined;
 
@@ -35,19 +38,32 @@ export async function POST(req: NextRequest) {
     const { raw: token, hash } = generateActionToken();
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const now = new Date().toISOString();
-    db.prepare(
-      'UPDATE users SET reset_token_hash = ?, reset_expires_at = ?, updated_at = ? WHERE id = ?'
-    ).run(hash, expiresAt, now, userRow.id);
+    await db.run(
+      'UPDATE users SET reset_token_hash = ?, reset_expires_at = ?, updated_at = ? WHERE id = ?',
+      hash,
+      expiresAt,
+      now,
+      userRow.id
+    );
 
-    // Expose preview link only when running without SMTP in local/dev/test mode.
-    if (process.env.NODE_ENV !== 'production' || process.env.DTL_ENABLE_LOCAL_SEED === 'true') {
-      resetPreviewUrl = `/reset-password?token=${encodeURIComponent(token)}`;
+    const resetPath = `/reset-password?token=${encodeURIComponent(token)}`;
+    const resetUrl = `${req.nextUrl.origin}${resetPath}`;
+    const mailCfg = getEmailConfigStatus();
+
+    if (mailCfg.configured) {
+      try {
+        await sendPasswordResetEmail({ to: userRow.email, resetUrl });
+      } catch (err) {
+        console.error('Password reset email error:', err);
+      }
+    } else if (process.env.NODE_ENV !== 'production' || process.env.DTL_ENABLE_LOCAL_SEED === 'true') {
+      resetPreviewUrl = resetPath;
     }
   }
 
   // Always return a generic message to avoid account enumeration.
   return ok(
     { requested: true, ...(resetPreviewUrl ? { resetPreviewUrl } : {}) },
-    'If an account exists for that identifier, password reset instructions have been queued.'
+    'If an account exists for that identifier, password reset instructions have been sent.'
   );
 }

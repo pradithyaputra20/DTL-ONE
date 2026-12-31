@@ -7,20 +7,18 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all(`
       SELECT id, source_filename, status, total_rows, successful_rows,
              duplicate_rows, failed_rows, errors_json, created_at
       FROM import_jobs
       WHERE workspace_id = ?
       ORDER BY id DESC
       LIMIT 50
-    `)
-    .all(auth.workspaceId) as Array<Record<string, unknown>>;
+    `, auth.workspaceId) as Array<Record<string, unknown>>;
 
   const jobs = rows.map((r) => {
     let errors: Array<{ row: number; reason: string }> = [];
@@ -69,7 +67,7 @@ interface CommitImportBody {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CommitImportBody | null;
@@ -81,18 +79,14 @@ export async function POST(req: NextRequest) {
     return fail('No rows provided to import', 400);
   }
 
-  const db = getDb();
+  const db = await getDb();
   let defaultWalletId = Number(body.defaultWalletId ?? 0);
   if (!Number.isInteger(defaultWalletId) || defaultWalletId <= 0) {
-    const first = db
-      .prepare('SELECT id FROM wallets WHERE workspace_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1')
-      .get(auth.workspaceId) as { id: number } | undefined;
+    const first = await db.get('SELECT id FROM wallets WHERE workspace_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1', auth.workspaceId) as { id: number } | undefined;
     if (!first) return fail('No active wallet found in workspace', 400);
     defaultWalletId = Number(first.id);
   } else {
-    const exists = db
-      .prepare('SELECT id FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-      .get(defaultWalletId, auth.workspaceId);
+    const exists = await db.get('SELECT id FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1', defaultWalletId, auth.workspaceId);
     if (!exists) return fail('Selected default wallet not found in workspace', 404);
   }
 
@@ -113,7 +107,7 @@ export async function POST(req: NextRequest) {
         status: r.status!,
         reason: r.reason,
       }))
-    : previewImportRows(
+    : await previewImportRows(
         auth.workspaceId,
         rawRows.map((r) => ({
           date: String(r.date ?? ''),
@@ -128,7 +122,7 @@ export async function POST(req: NextRequest) {
         db
       );
 
-  const result = commitImportRows(
+  const result = await commitImportRows(
     auth.workspaceId,
     auth.user.id,
     sourceFilename,

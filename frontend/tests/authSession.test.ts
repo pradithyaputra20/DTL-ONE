@@ -11,7 +11,7 @@ import {
   verifySignedSessionToken,
 } from '@/lib/auth/session';
 
-function withEnv(overrides: Record<string, string | undefined>, fn: () => void) {
+async function withEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>) {
   const prev: Record<string, string | undefined> = {};
   for (const key of Object.keys(overrides)) {
     prev[key] = process.env[key];
@@ -19,7 +19,7 @@ function withEnv(overrides: Record<string, string | undefined>, fn: () => void) 
     else process.env[key] = overrides[key];
   }
   try {
-    fn();
+    await fn();
   } finally {
     for (const key of Object.keys(overrides)) {
       if (prev[key] === undefined) delete process.env[key];
@@ -28,35 +28,32 @@ function withEnv(overrides: Record<string, string | undefined>, fn: () => void) 
   }
 }
 
-test('signed session works across two isolated Vercel serverless containers', () => {
-  withEnv(
+test('signed session works across two isolated Vercel serverless containers', async () => {
+  await withEnv(
     {
       VERCEL: '1',
       AUTH_SECRET: 'test-deployment-secret-for-unit-tests-only',
       ALLOW_INSECURE_COOKIE: undefined,
     },
-    () => {
-      const containerA = createIsolatedTestDb(':memory:');
-      const containerB = createIsolatedTestDb(':memory:'); // empty sessions table
+    async () => {
+      const containerA = await createIsolatedTestDb(':memory:');
+      const containerB = await createIsolatedTestDb(':memory:');
 
-      const { token, expiresAt } = createSession(2, 1, containerA);
+      const { token, expiresAt } = await createSession(2, 1, containerA);
       assert.equal(token.startsWith('v1.'), true);
 
-      // Container B has NO row in its own sessions table, yet validates the signed token cleanly.
-      const userB = getSessionUserFromToken(token, containerB);
+      const userB = await getSessionUserFromToken(token, containerB);
       assert.ok(userB);
       assert.equal(userB.id, 2);
       assert.equal(userB.email, 'dithsya@dtlone.app');
       assert.equal(userB.activeWorkspaceId, 1);
 
-      // Workspace switch rotates signed token so Container B reflects the switched workspace.
-      const switched = setActiveWorkspaceForToken(token, 3, 2, containerA);
+      const switched = await setActiveWorkspaceForToken(token, 3, 2, containerA);
       assert.equal(switched.ok, true);
       assert.ok(switched.rotatedToken);
-      const userBAfterSwitch = getSessionUserFromToken(switched.rotatedToken, containerB);
+      const userBAfterSwitch = await getSessionUserFromToken(switched.rotatedToken, containerB);
       assert.equal(userBAfterSwitch?.activeWorkspaceId, 3);
 
-      // Cookie options match HTTPS Vercel requirements with no hardcoded domain.
       const opts = cookieOptions(expiresAt);
       assert.equal(opts.httpOnly, true);
       assert.equal(opts.sameSite, 'lax');
@@ -69,29 +66,28 @@ test('signed session works across two isolated Vercel serverless containers', ()
       assert.equal(cleared.secure, true);
       assert.equal(cleared.maxAge, 0);
 
-      // Logout writes a revocation tombstone so replaying the logged-out token fails immediately.
-      destroySession(switched.rotatedToken, containerA);
-      assert.equal(getSessionUserFromToken(switched.rotatedToken, containerA), null);
+      await destroySession(switched.rotatedToken, containerA);
+      assert.equal(await getSessionUserFromToken(switched.rotatedToken, containerA), null);
     }
   );
 });
 
-test('tampered or malformed signed session tokens are rejected', () => {
-  withEnv({ VERCEL: '1', AUTH_SECRET: 'test-deployment-secret-for-unit-tests-only' }, () => {
-    const db = createIsolatedTestDb(':memory:');
-    const { token } = createSession(2, 1, db);
+test('tampered or malformed signed session tokens are rejected', async () => {
+  await withEnv({ VERCEL: '1', AUTH_SECRET: 'test-deployment-secret-for-unit-tests-only' }, async () => {
+    const db = await createIsolatedTestDb(':memory:');
+    const { token } = await createSession(2, 1, db);
     const parts = token.split('.');
     const tampered = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -1)}${parts[2].endsWith('a') ? 'b' : 'a'}`;
 
     assert.equal(verifySignedSessionToken(tampered), null);
-    assert.equal(getSessionUserFromToken(tampered, db), null);
-    assert.equal(getSessionUserFromToken('v1.invalid', db), null);
-    assert.equal(getSessionUserFromToken(undefined, db), null);
+    assert.equal(await getSessionUserFromToken(tampered, db), null);
+    assert.equal(await getSessionUserFromToken('v1.invalid', db), null);
+    assert.equal(await getSessionUserFromToken(undefined, db), null);
   });
 });
 
-test('local persistent mode enforces DB session revocation immediately on logout', () => {
-  withEnv(
+test('local persistent mode enforces DB session revocation immediately on logout', async () => {
+  await withEnv(
     {
       VERCEL: undefined,
       VERCEL_ENV: undefined,
@@ -99,13 +95,13 @@ test('local persistent mode enforces DB session revocation immediately on logout
       NETLIFY: undefined,
       AUTH_SECRET: 'test-deployment-secret-for-unit-tests-only',
     },
-    () => {
-      const db = createIsolatedTestDb(':memory:');
-      const { token } = createSession(2, 1, db);
-      assert.ok(getSessionUserFromToken(token, db));
+    async () => {
+      const db = await createIsolatedTestDb(':memory:');
+      const { token } = await createSession(2, 1, db);
+      assert.ok(await getSessionUserFromToken(token, db));
 
-      destroySession(token, db);
-      assert.equal(getSessionUserFromToken(token, db), null);
+      await destroySession(token, db);
+      assert.equal(await getSessionUserFromToken(token, db), null);
     }
   );
 });

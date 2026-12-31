@@ -1,5 +1,4 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { cookies } from 'next/headers';
 import type { NextRequest } from 'next/server';
 import {
@@ -9,7 +8,7 @@ import {
   isServerlessReadOnlyEnv,
   shouldUseSecureCookie,
 } from '@/lib/config/runtime';
-import { getDb } from '@/lib/db/client';
+import { getDb, type DbClient } from '@/lib/db/client';
 import type { SessionUser, UserRole, WorkspaceSummary } from '@/types/finance';
 
 export const SESSION_COOKIE_NAME = 'dtl_one_session';
@@ -78,29 +77,32 @@ export function verifySignedSessionToken(token: string): SignedSessionPayload | 
   }
 }
 
-export function createSession(
+export async function createSession(
   userId: number,
   activeWorkspaceId?: number,
-  db?: DatabaseSync,
+  db?: DbClient,
   options?: { rememberMe?: boolean }
-): { token: string; expiresAt: string } {
-  const database = db ?? getDb();
-  const userRow = database
-    .prepare('SELECT email FROM users WHERE id = ? AND status = ?')
-    .get(userId, 'active') as { email: string } | undefined;
+): Promise<{ token: string; expiresAt: string }> {
+  const database = db ?? (await getDb());
+  const userRow = await database.get<{ email: string }>(
+    'SELECT email FROM users WHERE id = ? AND status = ?',
+    userId,
+    'active'
+  );
   if (!userRow) {
     throw new Error('Cannot create session for inactive or missing user');
   }
 
   let wsId = activeWorkspaceId;
   if (!wsId) {
-    const first = database
-      .prepare(`
+    const first = await database.get<{ workspace_id: number }>(
+      `
         SELECT workspace_id FROM workspace_members
         WHERE user_id = ? AND status = 'active'
         ORDER BY workspace_id ASC LIMIT 1
-      `)
-      .get(userId) as { workspace_id: number } | undefined;
+      `,
+      userId
+    );
     wsId = first?.workspace_id;
   }
 
@@ -117,42 +119,51 @@ export function createSession(
     exp: expMs,
   });
 
-  database.prepare(`
-    INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(hashSessionToken(token), userId, wsId ?? null, expiresAt, new Date(nowMs).toISOString());
+  await database.run(
+    `
+      INSERT INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `,
+    hashSessionToken(token),
+    userId,
+    wsId ?? null,
+    expiresAt,
+    new Date(nowMs).toISOString()
+  );
 
   return { token, expiresAt };
 }
 
-export function loadUserWithWorkspaces(
+export async function loadUserWithWorkspaces(
   userId: number,
   preferredWorkspaceId: number | null,
-  db?: DatabaseSync
-): SessionUser | null {
-  const database = db ?? getDb();
-  const row = database
-    .prepare(`
+  db?: DbClient
+): Promise<SessionUser | null> {
+  const database = db ?? (await getDb());
+  const row = await database.get<Record<string, unknown>>(
+    `
       SELECT u.id, u.name, u.first_name, u.last_name, u.phone, u.username,
              u.email, u.email_verified_at, u.role, u.requested_role, u.role_approval_status, u.status,
              s.default_currency, s.timezone, s.date_format, s.theme, s.hide_balance, s.payday_day
       FROM users u
       LEFT JOIN user_settings s ON s.user_id = u.id
       WHERE u.id = ?
-    `)
-    .get(userId) as Record<string, unknown> | undefined;
+    `,
+    userId
+  );
 
   if (!row || row.status !== 'active') return null;
 
-  const workspaceRows = database
-    .prepare(`
+  const workspaceRows = await database.all<Record<string, unknown>>(
+    `
       SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, m.role
       FROM workspaces w
       JOIN workspace_members m ON m.workspace_id = w.id
       WHERE m.user_id = ? AND m.status = 'active'
       ORDER BY w.id ASC
-    `)
-    .all(userId) as Array<Record<string, unknown>>;
+    `,
+    userId
+  );
 
   const workspaces: WorkspaceSummary[] = workspaceRows.map((w) => ({
     id: Number(w.id),
@@ -192,36 +203,38 @@ export function loadUserWithWorkspaces(
   };
 }
 
-export function getSessionUserFromToken(
+export async function getSessionUserFromToken(
   token: string | undefined,
-  db?: DatabaseSync
-): SessionUser | null {
+  db?: DbClient
+): Promise<SessionUser | null> {
   if (!token) return null;
-  const database = db ?? getDb();
+  const database = db ?? (await getDb());
   const tokenHash = hashSessionToken(token);
 
   if (token.startsWith('v1.')) {
     const payload = verifySignedSessionToken(token);
     if (!payload) return null;
 
-    const sess = database
-      .prepare('SELECT active_workspace_id, expires_at FROM sessions WHERE token_hash = ?')
-      .get(tokenHash) as { active_workspace_id: number | null; expires_at: string } | undefined;
+    const sess = await database.get<{ active_workspace_id: number | null; expires_at: string }>(
+      'SELECT active_workspace_id, expires_at FROM sessions WHERE token_hash = ?',
+      tokenHash
+    );
 
     if (sess && new Date(sess.expires_at).getTime() <= Date.now()) {
       return null;
     }
 
-    // In persistent local mode, enforce DB session row existence so logout/revocation is immediate.
-    // In ephemeral serverless mode (Vercel /tmp), containers do not share SQLite files, so accept
-    // cryptographically verified signed tokens after confirming the user is still active in this container.
-    if (!isServerlessReadOnlyEnv() && !sess) {
+    // With shared Turso or persistent local DB, enforce session row existence so logout/revocation is immediate.
+    // Only ephemeral serverless /tmp fallback trusts signed tokens without a local row.
+    const mustVerifySessionRow = database.isRemote || !isServerlessReadOnlyEnv();
+    if (mustVerifySessionRow && !sess) {
       return null;
     }
 
-    const userCheck = database
-      .prepare('SELECT id, email, status FROM users WHERE id = ?')
-      .get(payload.uid) as { id: number; email: string; status: string } | undefined;
+    const userCheck = await database.get<{ id: number; email: string; status: string }>(
+      'SELECT id, email, status FROM users WHERE id = ?',
+      payload.uid
+    );
     if (!userCheck || userCheck.status !== 'active') return null;
     if (userCheck.email.toLowerCase() !== payload.email.toLowerCase()) return null;
 
@@ -230,23 +243,24 @@ export function getSessionUserFromToken(
   }
 
   // Legacy opaque token lookup for existing local sessions.
-  const sess = database
-    .prepare(`
+  const sess = await database.get<{ user_id: number; active_workspace_id: number | null; expires_at: string }>(
+    `
       SELECT user_id, active_workspace_id, expires_at
       FROM sessions
       WHERE token_hash = ?
-    `)
-    .get(tokenHash) as { user_id: number; active_workspace_id: number | null; expires_at: string } | undefined;
+    `,
+    tokenHash
+  );
 
   if (!sess) return null;
   if (new Date(sess.expires_at).getTime() <= Date.now()) {
-    database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    await database.run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
     return null;
   }
   return loadUserWithWorkspaces(sess.user_id, sess.active_workspace_id, database);
 }
 
-export function getSessionUserFromRequest(req: NextRequest): SessionUser | null {
+export async function getSessionUserFromRequest(req: NextRequest): Promise<SessionUser | null> {
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
   return getSessionUserFromToken(token);
@@ -283,16 +297,18 @@ export async function getSessionUserServer(): Promise<SessionUser | null> {
   return getSessionUserFromToken(token);
 }
 
-export function setActiveWorkspaceForToken(
+export async function setActiveWorkspaceForToken(
   token: string,
   workspaceId: number,
   userId: number,
-  db?: DatabaseSync
-): { ok: boolean; rotatedToken?: string; expiresAt?: string } {
-  const database = db ?? getDb();
-  const membership = database
-    .prepare(`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`)
-    .get(workspaceId, userId);
+  db?: DbClient
+): Promise<{ ok: boolean; rotatedToken?: string; expiresAt?: string }> {
+  const database = db ?? (await getDb());
+  const membership = await database.get(
+    `SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`,
+    workspaceId,
+    userId
+  );
   if (!membership) return { ok: false };
 
   const oldHash = hashSessionToken(token);
@@ -304,16 +320,24 @@ export function setActiveWorkspaceForToken(
         wsId: workspaceId,
       });
       const expiresAt = new Date(verified.exp).toISOString();
-      database.prepare('DELETE FROM sessions WHERE token_hash = ? AND user_id = ?').run(oldHash, userId);
-      database.prepare(`
-        INSERT OR REPLACE INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(hashSessionToken(rotatedToken), userId, workspaceId, expiresAt, new Date().toISOString());
+      await database.run('DELETE FROM sessions WHERE token_hash = ? AND user_id = ?', oldHash, userId);
+      await database.run(
+        `
+          INSERT OR REPLACE INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `,
+        hashSessionToken(rotatedToken),
+        userId,
+        workspaceId,
+        expiresAt,
+        new Date().toISOString()
+      );
       return { ok: true, rotatedToken, expiresAt };
     }
   }
 
-  database.prepare(`UPDATE sessions SET active_workspace_id = ? WHERE token_hash = ? AND user_id = ?`).run(
+  await database.run(
+    `UPDATE sessions SET active_workspace_id = ? WHERE token_hash = ? AND user_id = ?`,
     workspaceId,
     oldHash,
     userId
@@ -321,40 +345,47 @@ export function setActiveWorkspaceForToken(
   return { ok: true };
 }
 
-export function destroySession(token: string | undefined, db?: DatabaseSync): void {
+export async function destroySession(token: string | undefined, db?: DbClient): Promise<void> {
   if (!token) return;
-  const database = db ?? getDb();
+  const database = db ?? (await getDb());
   const tokenHash = hashSessionToken(token);
-  if (isServerlessReadOnlyEnv() && token.startsWith('v1.')) {
+  if (isServerlessReadOnlyEnv() && !database.isRemote && token.startsWith('v1.')) {
     const verified = verifySignedSessionToken(token);
     if (verified) {
-      // Keep a tombstone row so replaying a logged-out signed token is rejected immediately
-      // while still allowing valid signed tokens issued by sibling serverless containers.
-      database.prepare(`
-        INSERT OR REPLACE INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
-        VALUES (?, ?, NULL, ?, ?)
-      `).run(tokenHash, verified.uid, new Date(0).toISOString(), new Date().toISOString());
+      // Keep a tombstone row in ephemeral /tmp mode so replaying a logged-out signed token is rejected.
+      await database.run(
+        `
+          INSERT OR REPLACE INTO sessions (token_hash, user_id, active_workspace_id, expires_at, created_at)
+          VALUES (?, ?, NULL, ?, ?)
+        `,
+        tokenHash,
+        verified.uid,
+        new Date(0).toISOString(),
+        new Date().toISOString()
+      );
       return;
     }
   }
-  database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  await database.run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
 }
 
-export function destroyAllUserSessions(userId: number, db?: DatabaseSync): void {
-  const database = db ?? getDb();
-  database.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+export async function destroyAllUserSessions(userId: number, db?: DbClient): Promise<void> {
+  const database = db ?? (await getDb());
+  await database.run('DELETE FROM sessions WHERE user_id = ?', userId);
 }
 
-export function assertWorkspaceMember(
+export async function assertWorkspaceMember(
   user: SessionUser,
   requestedWorkspaceId?: number | null,
-  db?: DatabaseSync
-): { workspaceId: number; role: UserRole } | null {
-  const database = db ?? getDb();
+  db?: DbClient
+): Promise<{ workspaceId: number; role: UserRole } | null> {
+  const database = db ?? (await getDb());
   const targetId = requestedWorkspaceId && requestedWorkspaceId > 0 ? requestedWorkspaceId : user.activeWorkspaceId;
-  const row = database
-    .prepare(`SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`)
-    .get(targetId, user.id) as { role: string } | undefined;
+  const row = await database.get<{ role: string }>(
+    `SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`,
+    targetId,
+    user.id
+  );
   if (!row) return null;
   return { workspaceId: targetId, role: row.role as UserRole };
 }

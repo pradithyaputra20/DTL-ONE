@@ -9,22 +9,20 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid attachment ID.', 400);
 
-  const db = getDb();
-  const row = db
-    .prepare(`
+  const db = await getDb();
+  const row = await db.get(`
       SELECT a.file_name, a.stored_path, a.mime_type
       FROM maintenance_attachments a
       JOIN maintenance_transactions t ON t.id = a.transaction_id
       WHERE a.id = ? AND t.workspace_id = ?
-    `)
-    .get(id, auth.workspaceId) as { file_name: string; stored_path: string; mime_type: string } | undefined;
+    `, id, auth.workspaceId) as { file_name: string; stored_path: string; mime_type: string } | undefined;
 
   if (!row) return fail('Attachment not found.', 404);
 

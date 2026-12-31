@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as {
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
     : null;
 
   try {
-    const result = createTransfer({
+    const result = await createTransfer({
       workspaceId: auth.workspaceId,
       userId: auth.user.id,
       sourceWalletId,

@@ -7,27 +7,25 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const exportId = parseIntId(rawId);
   if (!exportId) return fail('Invalid export ID', 400);
 
-  const db = getDb();
-  const job = db
-    .prepare(`
+  const db = await getDb();
+  const job = await db.get(`
       SELECT id, workspace_id, format, period_type, start_date, end_date,
              wallet_id, category_id, transaction_type, filename
       FROM export_jobs
       WHERE id = ? AND workspace_id = ?
-    `)
-    .get(exportId, auth.workspaceId) as Record<string, unknown> | undefined;
+    `, exportId, auth.workspaceId) as Record<string, unknown> | undefined;
 
   if (!job) return fail('Export job not found', 404);
 
   const format: 'csv' | 'xlsx' = job.format === 'xlsx' ? 'xlsx' : 'csv';
-  const rows = queryExportRows(
+  const rows = await queryExportRows(
     {
       workspaceId: auth.workspaceId,
       format,
@@ -41,11 +39,9 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
     db
   );
 
-  db.prepare('UPDATE export_jobs SET download_count = download_count + 1, row_count = ? WHERE id = ? AND workspace_id = ?').run(
-    rows.length,
+  await db.run('UPDATE export_jobs SET download_count = download_count + 1, row_count = ? WHERE id = ? AND workspace_id = ?', rows.length,
     exportId,
-    auth.workspaceId
-  );
+    auth.workspaceId);
 
   const safeFilename = String(job.filename).replace(/[^A-Za-z0-9._-]/g, '_');
 

@@ -8,20 +8,18 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const rows = db
-    .prepare(`
+  const db = await getDb();
+  const rows = await db.all(`
       SELECT id, format, period_type, start_date, end_date, wallet_id, category_id,
              transaction_type, filename, row_count, status, download_count, created_at
       FROM export_jobs
       WHERE workspace_id = ?
       ORDER BY id DESC
       LIMIT 50
-    `)
-    .all(auth.workspaceId) as Array<Record<string, unknown>>;
+    `, auth.workspaceId) as Array<Record<string, unknown>>;
 
   const jobs = rows.map((r) => {
     const id = Number(r.id);
@@ -59,7 +57,7 @@ interface CreateExportBody {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CreateExportBody | null;
@@ -107,20 +105,17 @@ export async function POST(req: NextRequest) {
     transactionType,
   };
 
-  const db = getDb();
-  const rows = queryExportRows(filter, db);
+  const db = await getDb();
+  const rows = await queryExportRows(filter, db);
   const filename = buildExportFilename(filter);
   const now = new Date().toISOString();
 
-  const res = db
-    .prepare(`
+  const res = await db.run(`
       INSERT INTO export_jobs (
         user_id, workspace_id, format, period_type, start_date, end_date,
         wallet_id, category_id, transaction_type, filename, row_count, status, download_count, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', 0, ?)
-    `)
-    .run(
-      auth.user.id,
+    `, auth.user.id,
       auth.workspaceId,
       format,
       periodType,
@@ -131,8 +126,7 @@ export async function POST(req: NextRequest) {
       transactionType,
       filename,
       rows.length,
-      now
-    );
+      now);
 
   const id = Number(res.lastInsertRowid);
   return ok(

@@ -7,10 +7,10 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
-  const db = getDb();
-  const dashboard = getMaintenanceDashboard(db, auth.workspaceId);
+  const db = await getDb();
+  const dashboard = await getMaintenanceDashboard(db, auth.workspaceId);
   return ok(dashboard);
 }

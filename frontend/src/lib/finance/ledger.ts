@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { getDb } from '@/lib/db/client';
+import { getDb, type DbClient } from '@/lib/db/client';
 import type { AdjustmentDirection, TransactionType } from '@/types/finance';
 
 export function computeSignedDelta(
@@ -27,19 +26,19 @@ export function computeSignedDelta(
   }
 }
 
-export function generateTransactionNumber(db: DatabaseSync, dateIso: string): string {
+export async function generateTransactionNumber(db: DbClient, dateIso: string): Promise<string> {
   const compact = dateIso.slice(0, 10).replaceAll('-', '');
   const rand = randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase();
   const candidate = `TXN-${compact}-${rand}`;
-  const exists = db.prepare('SELECT 1 FROM transactions WHERE transaction_number = ?').get(candidate);
+  const exists = await db.get('SELECT 1 FROM transactions WHERE transaction_number = ?', candidate);
   if (exists) {
     return `TXN-${compact}-${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
   }
   return candidate;
 }
 
-export function writeAudit(
-  db: DatabaseSync,
+export async function writeAudit(
+  db: DbClient,
   params: {
     transactionId: number | null;
     workspaceId: number;
@@ -48,11 +47,12 @@ export function writeAudit(
     oldValues?: Record<string, unknown> | null;
     newValues?: Record<string, unknown> | null;
   }
-): void {
-  db.prepare(`
-    INSERT INTO transaction_audits (transaction_id, workspace_id, changed_by, action, old_values, new_values, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
+): Promise<void> {
+  await db.run(
+    `
+      INSERT INTO transaction_audits (transaction_id, workspace_id, changed_by, action, old_values, new_values, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `,
     params.transactionId,
     params.workspaceId,
     params.userId,
@@ -63,24 +63,26 @@ export function writeAudit(
   );
 }
 
-export function syncWalletBalance(db: DatabaseSync, walletId: number, source = 'ledger'): number {
-  const wallet = db
-    .prepare('SELECT opening_balance_minor FROM wallets WHERE id = ?')
-    .get(walletId) as { opening_balance_minor: number } | undefined;
+export async function syncWalletBalance(db: DbClient, walletId: number, source = 'ledger'): Promise<number> {
+  const wallet = await db.get<{ opening_balance_minor: number }>(
+    'SELECT opening_balance_minor FROM wallets WHERE id = ?',
+    walletId
+  );
   if (!wallet) throw new Error('Wallet not found');
 
-  const rows = db
-    .prepare(`
-      SELECT transaction_type, transfer_direction, adjustment_direction, amount_minor
-      FROM transactions
-      WHERE wallet_id = ? AND deleted_at IS NULL AND status = 'posted'
-    `)
-    .all(walletId) as Array<{
+  const rows = await db.all<{
     transaction_type: TransactionType;
     transfer_direction: 'out' | 'in' | null;
     adjustment_direction: AdjustmentDirection | null;
     amount_minor: number;
-  }>;
+  }>(
+    `
+      SELECT transaction_type, transfer_direction, adjustment_direction, amount_minor
+      FROM transactions
+      WHERE wallet_id = ? AND deleted_at IS NULL AND status = 'posted'
+    `,
+    walletId
+  );
 
   let total = Number(wallet.opening_balance_minor);
   for (const r of rows) {
@@ -88,8 +90,9 @@ export function syncWalletBalance(db: DatabaseSync, walletId: number, source = '
   }
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE wallets SET current_balance_minor = ?, updated_at = ? WHERE id = ?').run(total, now, walletId);
-  db.prepare('INSERT INTO wallet_balance_history (wallet_id, balance_minor, recorded_at, source) VALUES (?, ?, ?, ?)').run(
+  await db.run('UPDATE wallets SET current_balance_minor = ?, updated_at = ? WHERE id = ?', total, now, walletId);
+  await db.run(
+    'INSERT INTO wallet_balance_history (wallet_id, balance_minor, recorded_at, source) VALUES (?, ?, ?, ?)',
     walletId,
     total,
     now,
@@ -98,18 +101,30 @@ export function syncWalletBalance(db: DatabaseSync, walletId: number, source = '
   return total;
 }
 
-export function attachTags(db: DatabaseSync, workspaceId: number, transactionId: number, tags: string[] | undefined): void {
-  db.prepare('DELETE FROM transaction_tag_relations WHERE transaction_id = ?').run(transactionId);
+export async function attachTags(
+  db: DbClient,
+  workspaceId: number,
+  transactionId: number,
+  tags: string[] | undefined
+): Promise<void> {
+  await db.run('DELETE FROM transaction_tag_relations WHERE transaction_id = ?', transactionId);
   if (!tags || tags.length === 0) return;
-  const upsertTag = db.prepare('INSERT OR IGNORE INTO transaction_tags (workspace_id, name) VALUES (?, ?)');
-  const getTag = db.prepare('SELECT id FROM transaction_tags WHERE workspace_id = ? AND name = ?');
-  const link = db.prepare('INSERT OR IGNORE INTO transaction_tag_relations (transaction_id, tag_id) VALUES (?, ?)');
   for (const raw of tags) {
     const clean = raw.trim().slice(0, 40);
     if (!clean) continue;
-    upsertTag.run(workspaceId, clean);
-    const row = getTag.get(workspaceId, clean) as { id: number } | undefined;
-    if (row) link.run(transactionId, row.id);
+    await db.run('INSERT OR IGNORE INTO transaction_tags (workspace_id, name) VALUES (?, ?)', workspaceId, clean);
+    const row = await db.get<{ id: number }>(
+      'SELECT id FROM transaction_tags WHERE workspace_id = ? AND name = ?',
+      workspaceId,
+      clean
+    );
+    if (row) {
+      await db.run(
+        'INSERT OR IGNORE INTO transaction_tag_relations (transaction_id, tag_id) VALUES (?, ?)',
+        transactionId,
+        row.id
+      );
+    }
   }
 }
 
@@ -127,57 +142,62 @@ export interface CreateTransactionInput {
   idempotencyKey?: string | null;
 }
 
-export function createTransaction(input: CreateTransactionInput, db: DatabaseSync = getDb()): { id: number; transactionNumber: string } {
+export async function createTransaction(
+  input: CreateTransactionInput,
+  db?: DbClient
+): Promise<{ id: number; transactionNumber: string }> {
   if (input.amountMinor <= 0) throw new Error('Amount must be greater than zero');
+  const database = db ?? (await getDb());
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return database.transaction(async (tx) => {
     if (input.idempotencyKey) {
-      const dup = db
-        .prepare('SELECT id, transaction_number FROM transactions WHERE workspace_id = ? AND idempotency_key = ? AND deleted_at IS NULL')
-        .get(input.workspaceId, input.idempotencyKey) as { id: number; transaction_number: string } | undefined;
+      const dup = await tx.get<{ id: number; transaction_number: string }>(
+        'SELECT id, transaction_number FROM transactions WHERE workspace_id = ? AND idempotency_key = ? AND deleted_at IS NULL',
+        input.workspaceId,
+        input.idempotencyKey
+      );
       if (dup) {
-        db.exec('COMMIT');
         return { id: Number(dup.id), transactionNumber: dup.transaction_number };
       }
     }
 
-    const wallet = db
-      .prepare('SELECT id, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-      .get(input.walletId, input.workspaceId) as { id: number; currency_code: string } | undefined;
+    const wallet = await tx.get<{ id: number; currency_code: string }>(
+      'SELECT id, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1',
+      input.walletId,
+      input.workspaceId
+    );
     if (!wallet) throw new Error('Wallet not found in active workspace');
 
     const now = new Date().toISOString();
-    const txNumber = generateTransactionNumber(db, input.transactionDate);
-    const res = db
-      .prepare(`
+    const txNumber = await generateTransactionNumber(tx, input.transactionDate);
+    const res = await tx.run(
+      `
         INSERT INTO transactions (
           public_id, workspace_id, wallet_id, transaction_number, transaction_type,
           category_id, description, amount_minor, currency_code, transaction_date,
           notes, status, idempotency_key, created_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?)
-      `)
-      .run(
-        randomUUID(),
-        input.workspaceId,
-        input.walletId,
-        txNumber,
-        input.transactionType,
-        input.categoryId,
-        input.description.trim(),
-        input.amountMinor,
-        wallet.currency_code,
-        input.transactionDate,
-        input.notes ?? null,
-        input.idempotencyKey ?? null,
-        input.userId,
-        now,
-        now
-      );
+      `,
+      randomUUID(),
+      input.workspaceId,
+      input.walletId,
+      txNumber,
+      input.transactionType,
+      input.categoryId,
+      input.description.trim(),
+      input.amountMinor,
+      wallet.currency_code,
+      input.transactionDate,
+      input.notes ?? null,
+      input.idempotencyKey ?? null,
+      input.userId,
+      now,
+      now
+    );
     const txId = Number(res.lastInsertRowid);
-    attachTags(db, input.workspaceId, txId, input.tags);
-    syncWalletBalance(db, input.walletId, 'transaction_create');
-    writeAudit(db, {
+    await attachTags(tx, input.workspaceId, txId, input.tags);
+    await syncWalletBalance(tx, input.walletId, 'transaction_create');
+    await writeAudit(tx, {
       transactionId: txId,
       workspaceId: input.workspaceId,
       userId: input.userId,
@@ -185,12 +205,8 @@ export function createTransaction(input: CreateTransactionInput, db: DatabaseSyn
       newValues: { txNumber, type: input.transactionType, amountMinor: input.amountMinor, description: input.description },
     });
 
-    db.exec('COMMIT');
     return { id: txId, transactionNumber: txNumber };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 export interface CreateTransferInput {
@@ -208,22 +224,29 @@ export interface CreateTransferInput {
   idempotencyKey?: string | null;
 }
 
-export function createTransfer(input: CreateTransferInput, db: DatabaseSync = getDb()): { groupId: string; outTxId: number; inTxId: number; feeTxId: number | null } {
+export async function createTransfer(
+  input: CreateTransferInput,
+  db?: DbClient
+): Promise<{ groupId: string; outTxId: number; inTxId: number; feeTxId: number | null }> {
   if (input.sourceWalletId === input.destinationWalletId) {
     throw new Error('Source and destination wallets must be different');
   }
   if (input.sourceAmountMinor <= 0) {
     throw new Error('Transfer amount must be greater than zero');
   }
+  const database = db ?? (await getDb());
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const src = db
-      .prepare('SELECT id, name, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-      .get(input.sourceWalletId, input.workspaceId) as { id: number; name: string; currency_code: string } | undefined;
-    const dst = db
-      .prepare('SELECT id, name, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-      .get(input.destinationWalletId, input.workspaceId) as { id: number; name: string; currency_code: string } | undefined;
+  return database.transaction(async (tx) => {
+    const src = await tx.get<{ id: number; name: string; currency_code: string }>(
+      'SELECT id, name, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1',
+      input.sourceWalletId,
+      input.workspaceId
+    );
+    const dst = await tx.get<{ id: number; name: string; currency_code: string }>(
+      'SELECT id, name, currency_code FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1',
+      input.destinationWalletId,
+      input.workspaceId
+    );
 
     if (!src || !dst) throw new Error('Source or destination wallet not found in workspace');
 
@@ -237,75 +260,116 @@ export function createTransfer(input: CreateTransferInput, db: DatabaseSync = ge
     const now = new Date().toISOString();
     const desc = (input.description?.trim() || `Transfer ${src.name} to ${dst.name}`).slice(0, 140);
 
-    const outRes = db
-      .prepare(`
+    const outRes = await tx.run(
+      `
         INSERT INTO transactions (
           public_id, workspace_id, wallet_id, destination_wallet_id, transaction_group_id,
           transaction_number, transaction_type, transfer_direction, description, amount_minor,
           currency_code, transaction_date, notes, status, idempotency_key, created_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, 'transfer', 'out', ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?)
-      `)
-      .run(
-        randomUUID(), input.workspaceId, src.id, dst.id, groupId,
-        generateTransactionNumber(db, input.transferDate), desc, input.sourceAmountMinor,
-        src.currency_code, input.transferDate, input.notes ?? null, input.idempotencyKey ?? null,
-        input.userId, now, now
-      );
+      `,
+      randomUUID(),
+      input.workspaceId,
+      src.id,
+      dst.id,
+      groupId,
+      await generateTransactionNumber(tx, input.transferDate),
+      desc,
+      input.sourceAmountMinor,
+      src.currency_code,
+      input.transferDate,
+      input.notes ?? null,
+      input.idempotencyKey ?? null,
+      input.userId,
+      now,
+      now
+    );
     const outTxId = Number(outRes.lastInsertRowid);
 
-    const inRes = db
-      .prepare(`
+    const inRes = await tx.run(
+      `
         INSERT INTO transactions (
           public_id, workspace_id, wallet_id, destination_wallet_id, transaction_group_id,
           transaction_number, transaction_type, transfer_direction, description, amount_minor,
           currency_code, transaction_date, notes, status, created_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, 'transfer', 'in', ?, ?, ?, ?, ?, 'posted', ?, ?, ?)
-      `)
-      .run(
-        randomUUID(), input.workspaceId, dst.id, src.id, groupId,
-        generateTransactionNumber(db, input.transferDate), desc, destAmountMinor,
-        dst.currency_code, input.transferDate, input.notes ?? `Received from ${src.name}`,
-        input.userId, now, now
-      );
+      `,
+      randomUUID(),
+      input.workspaceId,
+      dst.id,
+      src.id,
+      groupId,
+      await generateTransactionNumber(tx, input.transferDate),
+      desc,
+      destAmountMinor,
+      dst.currency_code,
+      input.transferDate,
+      input.notes ?? `Received from ${src.name}`,
+      input.userId,
+      now,
+      now
+    );
     const inTxId = Number(inRes.lastInsertRowid);
 
-    db.prepare(`
-      INSERT INTO wallet_transfers (
-        workspace_id, source_wallet_id, destination_wallet_id, source_amount_minor,
-        destination_amount_minor, source_currency, destination_currency, exchange_rate_micros,
-        transfer_fee_minor, transfer_date, transaction_group_id, notes, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      input.workspaceId, src.id, dst.id, input.sourceAmountMinor, destAmountMinor,
-      src.currency_code, dst.currency_code, Math.round(rate * 1_000_000), feeMinor,
-      input.transferDate, groupId, input.notes ?? null, input.userId, now
+    await tx.run(
+      `
+        INSERT INTO wallet_transfers (
+          workspace_id, source_wallet_id, destination_wallet_id, source_amount_minor,
+          destination_amount_minor, source_currency, destination_currency, exchange_rate_micros,
+          transfer_fee_minor, transfer_date, transaction_group_id, notes, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      input.workspaceId,
+      src.id,
+      dst.id,
+      input.sourceAmountMinor,
+      destAmountMinor,
+      src.currency_code,
+      dst.currency_code,
+      Math.round(rate * 1_000_000),
+      feeMinor,
+      input.transferDate,
+      groupId,
+      input.notes ?? null,
+      input.userId,
+      now
     );
 
     let feeTxId: number | null = null;
     if (feeMinor > 0) {
-      const feeCat = db
-        .prepare("SELECT id FROM transaction_categories WHERE workspace_id = ? AND name = 'Bills & Transit' LIMIT 1")
-        .get(input.workspaceId) as { id: number } | undefined;
-      const feeRes = db
-        .prepare(`
+      const feeCat = await tx.get<{ id: number }>(
+        "SELECT id FROM transaction_categories WHERE workspace_id = ? AND name = 'Bills & Transit' LIMIT 1",
+        input.workspaceId
+      );
+      const feeRes = await tx.run(
+        `
           INSERT INTO transactions (
             public_id, workspace_id, wallet_id, transaction_group_id, transaction_number,
             transaction_type, category_id, description, amount_minor, currency_code,
             transaction_date, notes, status, created_by, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?)
-        `)
-        .run(
-          randomUUID(), input.workspaceId, src.id, groupId,
-          generateTransactionNumber(db, input.transferDate), feeCat?.id ?? null,
-          `Transfer fee (${src.name} to ${dst.name})`, feeMinor, src.currency_code,
-          input.transferDate, 'Recorded separately as expense per accounting rule', input.userId, now, now
-        );
+        `,
+        randomUUID(),
+        input.workspaceId,
+        src.id,
+        groupId,
+        await generateTransactionNumber(tx, input.transferDate),
+        feeCat?.id ?? null,
+        `Transfer fee (${src.name} to ${dst.name})`,
+        feeMinor,
+        src.currency_code,
+        input.transferDate,
+        'Recorded separately as expense per accounting rule',
+        input.userId,
+        now,
+        now
+      );
       feeTxId = Number(feeRes.lastInsertRowid);
     }
 
-    syncWalletBalance(db, src.id, 'transfer_out');
-    syncWalletBalance(db, dst.id, 'transfer_in');
-    writeAudit(db, {
+    await syncWalletBalance(tx, src.id, 'transfer_out');
+    await syncWalletBalance(tx, dst.id, 'transfer_in');
+    await writeAudit(tx, {
       transactionId: outTxId,
       workspaceId: input.workspaceId,
       userId: input.userId,
@@ -313,12 +377,8 @@ export function createTransfer(input: CreateTransferInput, db: DatabaseSync = ge
       newValues: { groupId, src: src.name, dst: dst.name, sourceAmountMinor: input.sourceAmountMinor, feeMinor },
     });
 
-    db.exec('COMMIT');
     return { groupId, outTxId, inTxId, feeTxId };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 export interface CreateAdjustmentInput {
@@ -331,38 +391,49 @@ export interface CreateAdjustmentInput {
   adjustmentDate: string;
 }
 
-export function createBalanceAdjustment(
+export async function createBalanceAdjustment(
   input: CreateAdjustmentInput,
-  db: DatabaseSync = getDb()
-): { id: number; transactionNumber: string; newBalanceMinor: number } {
+  db?: DbClient
+): Promise<{ id: number; transactionNumber: string; newBalanceMinor: number }> {
   if (input.amountMinor <= 0) throw new Error('Adjustment amount must be greater than zero');
   if (!input.reason.trim()) throw new Error('Balance adjustment requires a reason');
+  const database = db ?? (await getDb());
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const wallet = db
-      .prepare('SELECT id, currency_code, current_balance_minor FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1')
-      .get(input.walletId, input.workspaceId) as { id: number; currency_code: string; current_balance_minor: number } | undefined;
+  return database.transaction(async (tx) => {
+    const wallet = await tx.get<{ id: number; currency_code: string; current_balance_minor: number }>(
+      'SELECT id, currency_code, current_balance_minor FROM wallets WHERE id = ? AND workspace_id = ? AND is_active = 1',
+      input.walletId,
+      input.workspaceId
+    );
     if (!wallet) throw new Error('Wallet not found in workspace');
 
     const now = new Date().toISOString();
-    const txNumber = generateTransactionNumber(db, input.adjustmentDate);
-    const res = db
-      .prepare(`
+    const txNumber = await generateTransactionNumber(tx, input.adjustmentDate);
+    const res = await tx.run(
+      `
         INSERT INTO transactions (
           public_id, workspace_id, wallet_id, transaction_number, transaction_type,
           adjustment_direction, description, amount_minor, currency_code, transaction_date,
           notes, status, created_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, 'balance_adjustment', ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?)
-      `)
-      .run(
-        randomUUID(), input.workspaceId, wallet.id, txNumber, input.direction,
-        `Balance adjustment (${input.direction})`, input.amountMinor, wallet.currency_code,
-        input.adjustmentDate, input.reason.trim(), input.userId, now, now
-      );
+      `,
+      randomUUID(),
+      input.workspaceId,
+      wallet.id,
+      txNumber,
+      input.direction,
+      `Balance adjustment (${input.direction})`,
+      input.amountMinor,
+      wallet.currency_code,
+      input.adjustmentDate,
+      input.reason.trim(),
+      input.userId,
+      now,
+      now
+    );
     const txId = Number(res.lastInsertRowid);
-    const newBalanceMinor = syncWalletBalance(db, wallet.id, 'balance_adjustment');
-    writeAudit(db, {
+    const newBalanceMinor = await syncWalletBalance(tx, wallet.id, 'balance_adjustment');
+    await writeAudit(tx, {
       transactionId: txId,
       workspaceId: input.workspaceId,
       userId: input.userId,
@@ -371,38 +442,36 @@ export function createBalanceAdjustment(
       newValues: { direction: input.direction, amountMinor: input.amountMinor, reason: input.reason.trim(), newBalanceMinor },
     });
 
-    db.exec('COMMIT');
     return { id: txId, transactionNumber: txNumber, newBalanceMinor };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
-export function deleteTransaction(
+export async function deleteTransaction(
   workspaceId: number,
   userId: number,
   transactionId: number,
-  db: DatabaseSync = getDb()
-): boolean {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = db
-      .prepare(`
-        SELECT id, wallet_id, transaction_group_id, transaction_type, amount_minor, description
-        FROM transactions
-        WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL
-      `)
-      .get(transactionId, workspaceId) as {
+  db?: DbClient
+): Promise<boolean> {
+  const database = db ?? (await getDb());
+
+  return database.transaction(async (tx) => {
+    const row = await tx.get<{
       id: number;
       wallet_id: number;
       transaction_group_id: string | null;
       transaction_type: string;
       amount_minor: number;
       description: string;
-    } | undefined;
+    }>(
+      `
+        SELECT id, wallet_id, transaction_group_id, transaction_type, amount_minor, description
+        FROM transactions
+        WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL
+      `,
+      transactionId,
+      workspaceId
+    );
     if (!row) {
-      db.exec('ROLLBACK');
       return false;
     }
 
@@ -410,22 +479,24 @@ export function deleteTransaction(
     const touchedWallets = new Set<number>([Number(row.wallet_id)]);
 
     if (row.transaction_type === 'transfer' && row.transaction_group_id) {
-      const peers = db
-        .prepare('SELECT id, wallet_id FROM transactions WHERE transaction_group_id = ? AND workspace_id = ? AND deleted_at IS NULL')
-        .all(row.transaction_group_id, workspaceId) as Array<{ id: number; wallet_id: number }>;
+      const peers = await tx.all<{ id: number; wallet_id: number }>(
+        'SELECT id, wallet_id FROM transactions WHERE transaction_group_id = ? AND workspace_id = ? AND deleted_at IS NULL',
+        row.transaction_group_id,
+        workspaceId
+      );
       for (const p of peers) {
-        db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, p.id);
+        await tx.run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', now, now, p.id);
         touchedWallets.add(Number(p.wallet_id));
       }
     } else {
-      db.prepare('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, row.id);
+      await tx.run('UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?', now, now, row.id);
     }
 
     for (const wId of touchedWallets) {
-      syncWalletBalance(db, wId, 'transaction_delete');
+      await syncWalletBalance(tx, wId, 'transaction_delete');
     }
 
-    writeAudit(db, {
+    await writeAudit(tx, {
       transactionId: row.id,
       workspaceId,
       userId,
@@ -433,24 +504,27 @@ export function deleteTransaction(
       oldValues: { type: row.transaction_type, amountMinor: row.amount_minor, description: row.description },
     });
 
-    db.exec('COMMIT');
     return true;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
-export function reconcileWalletBalance(workspaceId: number, walletId: number, db: DatabaseSync = getDb()): {
+export async function reconcileWalletBalance(
+  workspaceId: number,
+  walletId: number,
+  db?: DbClient
+): Promise<{
   previousMinor: number;
   computedMinor: number;
   corrected: boolean;
-} {
-  const wallet = db
-    .prepare('SELECT id, current_balance_minor FROM wallets WHERE id = ? AND workspace_id = ?')
-    .get(walletId, workspaceId) as { id: number; current_balance_minor: number } | undefined;
+}> {
+  const database = db ?? (await getDb());
+  const wallet = await database.get<{ id: number; current_balance_minor: number }>(
+    'SELECT id, current_balance_minor FROM wallets WHERE id = ? AND workspace_id = ?',
+    walletId,
+    workspaceId
+  );
   if (!wallet) throw new Error('Wallet not found');
   const previousMinor = Number(wallet.current_balance_minor);
-  const computedMinor = syncWalletBalance(db, walletId, 'reconcile');
+  const computedMinor = await syncWalletBalance(database, walletId, 'reconcile');
   return { previousMinor, computedMinor, corrected: previousMinor !== computedMinor };
 }

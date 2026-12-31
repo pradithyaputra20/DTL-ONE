@@ -21,7 +21,7 @@ import type {
 } from '@/types/maintenance';
 
 export function MaintenanceHistoryView() {
-  const { activeWorkspaceId, notify } = useAppContext();
+  const { activeWorkspaceId, dataVersion, bumpDataVersion, notify } = useAppContext();
   const [transactions, setTransactions] = useState<MaintenanceTransactionRecord[]>([]);
   const [categories, setCategories] = useState<MaintenanceCategoryRecord[]>([]);
   const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
@@ -75,7 +75,7 @@ export function MaintenanceHistoryView() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData, activeWorkspaceId]);
+  }, [loadData, activeWorkspaceId, dataVersion]);
 
   const handleExport = () => {
     const qs = buildQueryString();
@@ -97,6 +97,7 @@ export function MaintenanceHistoryView() {
     notify('Transaction deleted and stock reversed.', 'success');
     setDeleteTarget(null);
     setSelectedTx(null);
+    bumpDataVersion();
     void loadData();
   };
 

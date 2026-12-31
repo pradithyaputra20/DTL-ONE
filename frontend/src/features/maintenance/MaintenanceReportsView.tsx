@@ -17,7 +17,7 @@ import type { MaintenanceReportData, VehicleRecord } from '@/types/maintenance';
 type Granularity = 'daily' | 'weekly' | 'monthly' | 'custom';
 
 export function MaintenanceReportsView() {
-  const { activeWorkspaceId, notify } = useAppContext();
+  const { activeWorkspaceId, dataVersion, notify } = useAppContext();
   const [granularity, setGranularity] = useState<Granularity>('monthly');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -58,7 +58,7 @@ export function MaintenanceReportsView() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData, activeWorkspaceId]);
+  }, [loadData, activeWorkspaceId, dataVersion]);
 
   const handleExportReport = (overrideType?: string) => {
     const p = new URLSearchParams({ scope: 'report', granularity });

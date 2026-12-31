@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const sp = req.nextUrl.searchParams;
@@ -17,8 +17,8 @@ export async function GET(req: NextRequest) {
       ? gRaw
       : 'monthly';
 
-  const db = getDb();
-  const report = getMaintenanceReport(db, auth.workspaceId, {
+  const db = await getDb();
+  const report = await getMaintenanceReport(db, auth.workspaceId, {
     granularity,
     startDate: sp.get('startDate') ?? undefined,
     endDate: sp.get('endDate') ?? undefined,

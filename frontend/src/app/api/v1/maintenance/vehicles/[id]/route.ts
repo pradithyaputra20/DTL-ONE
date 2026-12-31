@@ -12,16 +12,15 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid vehicle ID.', 400);
 
-  const db = getDb();
-  const row = db
-    .prepare(`
+  const db = await getDb();
+  const row = await db.get(`
       SELECT v.*,
              COUNT(DISTINCT t.id) AS total_maintenance_count,
              COALESCE(SUM(mi.quantity), 0) AS total_quantity_used
@@ -30,8 +29,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       LEFT JOIN maintenance_transaction_items mi ON mi.transaction_id = t.id
       WHERE v.id = ? AND v.workspace_id = ?
       GROUP BY v.id
-    `)
-    .get(id, auth.workspaceId) as Record<string, unknown> | undefined;
+    `, id, auth.workspaceId) as Record<string, unknown> | undefined;
 
   if (!row) return fail('Vehicle not found.', 404);
 
@@ -40,7 +38,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
   const startDate = req.nextUrl.searchParams.get('startDate') ?? undefined;
   const endDate = req.nextUrl.searchParams.get('endDate') ?? undefined;
 
-  const { transactions: history } = listMaintenanceTransactions(db, auth.workspaceId, {
+  const { transactions: history } = await listMaintenanceTransactions(db, auth.workspaceId, {
     vehicleId: id,
     type: 'stock_out',
     search,
@@ -49,7 +47,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
     limit: 200,
   });
 
-  const { transactions: allHistory } = listMaintenanceTransactions(db, auth.workspaceId, {
+  const { transactions: allHistory } = await listMaintenanceTransactions(db, auth.workspaceId, {
     vehicleId: id,
     type: 'stock_out',
     limit: 500,
@@ -98,17 +96,15 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
 }
 
 export async function PATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid vehicle ID.', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT * FROM vehicles WHERE id = ? AND workspace_id = ?')
-    .get(id, auth.workspaceId) as Record<string, unknown> | undefined;
+  const db = await getDb();
+  const existing = await db.get('SELECT * FROM vehicles WHERE id = ? AND workspace_id = ?', id, auth.workspaceId) as Record<string, unknown> | undefined;
   if (!existing) return fail('Vehicle not found.', 404);
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -163,14 +159,13 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
         ? body.description.trim() || null
         : null;
 
-  db.prepare(`
+  await db.run(`
     UPDATE vehicles
     SET plate_number = ?, name = ?, vehicle_type = ?, specification = ?, driver = ?,
         icon_type = ?, icon_value = ?, kir_due_date = ?, stnk_due_date = ?,
         reminder_days_json = ?, description = ?, updated_at = ?
     WHERE id = ? AND workspace_id = ?
-  `).run(
-    plateNumber,
+  `, plateNumber,
     name,
     vehicleType,
     specification,
@@ -183,11 +178,9 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
     description,
     new Date().toISOString(),
     id,
-    auth.workspaceId
-  );
+    auth.workspaceId);
 
-  const updated = db
-    .prepare(`
+  const updated = await db.get(`
       SELECT v.*,
              COUNT(DISTINCT t.id) AS total_maintenance_count,
              COALESCE(SUM(mi.quantity), 0) AS total_quantity_used
@@ -196,26 +189,25 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
       LEFT JOIN maintenance_transaction_items mi ON mi.transaction_id = t.id
       WHERE v.id = ?
       GROUP BY v.id
-    `)
-    .get(id) as Record<string, unknown>;
+    `, id) as Record<string, unknown>;
 
   return ok(mapVehicleRow(updated), 'Vehicle updated');
 }
 
+export const PUT = PATCH;
+
 export async function DELETE(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail('Invalid vehicle ID.', 400);
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT id FROM vehicles WHERE id = ? AND workspace_id = ?')
-    .get(id, auth.workspaceId);
+  const db = await getDb();
+  const existing = await db.get('SELECT id FROM vehicles WHERE id = ? AND workspace_id = ?', id, auth.workspaceId);
   if (!existing) return fail('Vehicle not found.', 404);
 
-  db.prepare('DELETE FROM vehicles WHERE id = ? AND workspace_id = ?').run(id, auth.workspaceId);
+  await db.run('DELETE FROM vehicles WHERE id = ? AND workspace_id = ?', id, auth.workspaceId);
   return ok({ deleted: true }, 'Vehicle deleted');
 }

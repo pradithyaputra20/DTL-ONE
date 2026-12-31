@@ -1,6 +1,5 @@
 import ExcelJS from 'exceljs';
-import type { DatabaseSync } from 'node:sqlite';
-import { getDb } from '@/lib/db/client';
+import { getDb, type DbClient } from '@/lib/db/client';
 import { createTransaction } from '@/lib/finance/ledger';
 import { formatDateDDMMYYYY, fromMinor, sanitizeCsvCell, toMinor } from '@/lib/finance/money';
 import type { TransactionType } from '@/types/finance';
@@ -82,7 +81,8 @@ export function buildExportFilename(filter: ExportFilter): string {
   return `DTL_ONE_Transactions_${filter.startDate}_to_${filter.endDate}.${ext}`;
 }
 
-export function queryExportRows(filter: ExportFilter, db: DatabaseSync = getDb()): ExportRowData[] {
+export async function queryExportRows(filter: ExportFilter, db?: DbClient): Promise<ExportRowData[]> {
+  const database = db ?? (await getDb());
   const clauses = [
     't.workspace_id = ?',
     't.deleted_at IS NULL',
@@ -103,8 +103,8 @@ export function queryExportRows(filter: ExportFilter, db: DatabaseSync = getDb()
     params.push(filter.transactionType);
   }
 
-  const rows = db
-    .prepare(`
+  const rows = await database.all<Record<string, unknown>>(
+    `
       SELECT
         t.transaction_number,
         t.transaction_type,
@@ -126,8 +126,9 @@ export function queryExportRows(filter: ExportFilter, db: DatabaseSync = getDb()
       LEFT JOIN transaction_attachments a ON a.transaction_id = t.id
       WHERE ${clauses.join(' AND ')}
       ORDER BY t.transaction_date ASC, t.id ASC
-    `)
-    .all(...params) as Array<Record<string, unknown>>;
+    `,
+    ...params
+  );
 
   return rows.map((r, idx) => {
     const internalType = String(r.transaction_type) as TransactionType;
@@ -431,18 +432,22 @@ export interface ImportRowPreview {
   reason?: string;
 }
 
-export function previewImportRows(
+export async function previewImportRows(
   workspaceId: number,
   rows: Array<{ date: string; type: string; description: string; amount: string; wallet?: string; category?: string; notes?: string }>,
   defaultWalletId: number,
-  db: DatabaseSync = getDb()
-): ImportRowPreview[] {
-  const wallets = db
-    .prepare('SELECT id, name FROM wallets WHERE workspace_id = ? AND is_active = 1')
-    .all(workspaceId) as Array<{ id: number; name: string }>;
+  db?: DbClient
+): Promise<ImportRowPreview[]> {
+  const database = db ?? (await getDb());
+  const wallets = await database.all<{ id: number; name: string }>(
+    'SELECT id, name FROM wallets WHERE workspace_id = ? AND is_active = 1',
+    workspaceId
+  );
   const defaultWalletName = wallets.find((w) => Number(w.id) === defaultWalletId)?.name ?? '';
 
-  return rows.map((r, i) => {
+  const results: ImportRowPreview[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
     const iso = normalizeDateToIso(r.date ?? '');
     const amt = Number(String(r.amount ?? '').replaceAll(',', '').trim());
     const desc = (r.description ?? '').trim();
@@ -452,48 +457,61 @@ export function previewImportRows(
     const walletName = (r.wallet ?? '').trim() || defaultWalletName;
 
     if (!iso) {
-      return { rowIndex: i + 1, date: r.date, type, description: desc, amount: amt || 0, walletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'error', reason: 'Invalid date (use DD/MM/YYYY or YYYY-MM-DD)' };
+      results.push({ rowIndex: i + 1, date: r.date, type, description: desc, amount: amt || 0, walletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'error', reason: 'Invalid date (use DD/MM/YYYY or YYYY-MM-DD)' });
+      continue;
     }
     if (!desc) {
-      return { rowIndex: i + 1, date: iso, type, description: '', amount: amt || 0, walletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'error', reason: 'Missing transaction description' };
+      results.push({ rowIndex: i + 1, date: iso, type, description: '', amount: amt || 0, walletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'error', reason: 'Missing transaction description' });
+      continue;
     }
     if (!Number.isFinite(amt) || amt <= 0) {
-      return { rowIndex: i + 1, date: iso, type, description: desc, amount: 0, walletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'error', reason: 'Amount must be a positive number' };
+      results.push({ rowIndex: i + 1, date: iso, type, description: desc, amount: 0, walletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'error', reason: 'Amount must be a positive number' });
+      continue;
     }
 
     const matchedWallet = wallets.find((w) => w.name.toLowerCase() === walletName.toLowerCase());
     const targetWalletId = matchedWallet ? Number(matchedWallet.id) : defaultWalletId;
-    const dup = db
-      .prepare(`
+    const dup = await database.get(
+      `
         SELECT 1 FROM transactions
         WHERE workspace_id = ? AND wallet_id = ? AND substr(transaction_date, 1, 10) = ?
           AND amount_minor = ? AND lower(description) = lower(?) AND deleted_at IS NULL
         LIMIT 1
-      `)
-      .get(workspaceId, targetWalletId, iso, toMinor(amt), desc);
+      `,
+      workspaceId,
+      targetWalletId,
+      iso,
+      toMinor(amt),
+      desc
+    );
 
     if (dup) {
-      return { rowIndex: i + 1, date: iso, type, description: desc, amount: amt, walletName: matchedWallet?.name ?? defaultWalletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'duplicate', reason: 'Duplicate transaction already exists' };
+      results.push({ rowIndex: i + 1, date: iso, type, description: desc, amount: amt, walletName: matchedWallet?.name ?? defaultWalletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'duplicate', reason: 'Duplicate transaction already exists' });
+      continue;
     }
 
-    return { rowIndex: i + 1, date: iso, type, description: desc, amount: amt, walletName: matchedWallet?.name ?? defaultWalletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'valid' };
-  });
+    results.push({ rowIndex: i + 1, date: iso, type, description: desc, amount: amt, walletName: matchedWallet?.name ?? defaultWalletName, categoryName: r.category ?? '', notes: r.notes ?? '', status: 'valid' });
+  }
+  return results;
 }
 
-export function commitImportRows(
+export async function commitImportRows(
   workspaceId: number,
   userId: number,
   sourceFilename: string,
   previews: ImportRowPreview[],
   defaultWalletId: number,
-  db: DatabaseSync = getDb()
-): { jobId: number; successful: number; duplicates: number; failed: number } {
-  const wallets = db
-    .prepare('SELECT id, name FROM wallets WHERE workspace_id = ? AND is_active = 1')
-    .all(workspaceId) as Array<{ id: number; name: string }>;
-  const categories = db
-    .prepare('SELECT id, name FROM transaction_categories WHERE workspace_id = ?')
-    .all(workspaceId) as Array<{ id: number; name: string }>;
+  db?: DbClient
+): Promise<{ jobId: number; successful: number; duplicates: number; failed: number }> {
+  const database = db ?? (await getDb());
+  const wallets = await database.all<{ id: number; name: string }>(
+    'SELECT id, name FROM wallets WHERE workspace_id = ? AND is_active = 1',
+    workspaceId
+  );
+  const categories = await database.all<{ id: number; name: string }>(
+    'SELECT id, name FROM transaction_categories WHERE workspace_id = ?',
+    workspaceId
+  );
 
   let successful = 0;
   let duplicates = 0;
@@ -513,7 +531,7 @@ export function commitImportRows(
     const w = wallets.find((x) => x.name.toLowerCase() === row.walletName.toLowerCase());
     const c = categories.find((x) => x.name.toLowerCase() === row.categoryName.toLowerCase());
     try {
-      createTransaction(
+      await createTransaction(
         {
           workspaceId,
           userId,
@@ -526,7 +544,7 @@ export function commitImportRows(
           notes: row.notes || `Imported from ${sourceFilename}`,
           idempotencyKey: `imp:${workspaceId}:${row.date}:${row.amount}:${row.description.toLowerCase()}`,
         },
-        db
+        database
       );
       successful++;
     } catch (e) {
@@ -535,12 +553,21 @@ export function commitImportRows(
     }
   }
 
-  const res = db
-    .prepare(`
+  const res = await database.run(
+    `
       INSERT INTO import_jobs (user_id, workspace_id, source_filename, status, total_rows, successful_rows, duplicate_rows, failed_rows, errors_json, created_at)
       VALUES (?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?)
-    `)
-    .run(userId, workspaceId, sourceFilename, previews.length, successful, duplicates, failed, JSON.stringify(errors), new Date().toISOString());
+    `,
+    userId,
+    workspaceId,
+    sourceFilename,
+    previews.length,
+    successful,
+    duplicates,
+    failed,
+    JSON.stringify(errors),
+    new Date().toISOString()
+  );
 
   return { jobId: Number(res.lastInsertRowid), successful, duplicates, failed };
 }

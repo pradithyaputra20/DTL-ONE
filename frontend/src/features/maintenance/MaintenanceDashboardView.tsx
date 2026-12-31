@@ -30,7 +30,7 @@ function stockLabel(status: StockStatus): string {
 }
 
 export function MaintenanceDashboardView() {
-  const { activeWorkspaceId } = useAppContext();
+  const { activeWorkspaceId, dataVersion } = useAppContext();
   const [data, setData] = useState<MaintenanceDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +61,7 @@ export function MaintenanceDashboardView() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData, activeWorkspaceId]);
+  }, [loadData, activeWorkspaceId, dataVersion]);
 
   if (loading) return <LoadingSkeleton rows={6} height="h-20" />;
   if (error || !data) {

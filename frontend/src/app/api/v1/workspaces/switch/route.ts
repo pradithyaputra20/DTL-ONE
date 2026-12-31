@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as { workspaceId?: unknown } | null;
@@ -26,12 +26,12 @@ export async function POST(req: NextRequest) {
     return fail('Authentication required', 401);
   }
 
-  const switched = setActiveWorkspaceForToken(token, workspaceId, auth.user.id);
+  const switched = await setActiveWorkspaceForToken(token, workspaceId, auth.user.id);
   if (!switched.ok) {
     return fail('You do not have access to this workspace', 403);
   }
 
-  const updatedUser = loadUserWithWorkspaces(auth.user.id, workspaceId);
+  const updatedUser = await loadUserWithWorkspaces(auth.user.id, workspaceId);
   if (!updatedUser) {
     return fail('Failed to reload user session', 500);
   }

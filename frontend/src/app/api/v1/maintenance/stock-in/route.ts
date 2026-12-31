@@ -39,7 +39,7 @@ async function saveMaintenanceAttachment(file: File | null) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
   try {
@@ -74,8 +74,8 @@ export async function POST(req: NextRequest) {
       description = typeof body?.description === 'string' ? body.description : null;
     }
 
-    const db = getDb();
-    const tx = recordStockIn(db, {
+    const db = await getDb();
+    const tx = await recordStockIn(db, {
       workspaceId: auth.workspaceId,
       userId: auth.user.id,
       categoryId,
