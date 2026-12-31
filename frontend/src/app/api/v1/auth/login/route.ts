@@ -42,10 +42,42 @@ export async function POST(req: NextRequest) {
       return fail('Email or account username and password are required', 400);
     }
 
+    const usernameWithSuffix = rawIdentifier.includes('@')
+      ? rawIdentifier
+      : `${rawIdentifier}@dtl.id`;
+
     const db = await getDb();
-    const userRow = await db.get('SELECT id, email, password_hash, status, email_verified_at FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?', rawIdentifier, rawIdentifier) as UserAuthRow | undefined;
+    const userRow = await db.get<UserAuthRow>(
+      `
+        SELECT id, email, password_hash, status, email_verified_at
+        FROM users
+        WHERE LOWER(email) = ? OR LOWER(username) = ? OR LOWER(username) = ?
+      `,
+      rawIdentifier,
+      rawIdentifier,
+      usernameWithSuffix
+    );
 
     if (!userRow || userRow.status !== 'active' || !verifyPassword(password, userRow.password_hash)) {
+      if (!userRow) {
+        const pending = await db.get<{ email: string; password_hash: string }>(
+          `
+            SELECT email, password_hash
+            FROM pending_registrations
+            WHERE LOWER(email) = ? OR LOWER(username) = ? OR LOWER(username) = ?
+          `,
+          rawIdentifier,
+          rawIdentifier,
+          usernameWithSuffix
+        );
+        if (pending && verifyPassword(password, pending.password_hash)) {
+          return fail(
+            'Your registration is pending 6-digit email OTP verification. Please complete OTP verification on the Sign Up page first.',
+            403,
+            { email: [pending.email], code: ['OTP_PENDING'] }
+          );
+        }
+      }
       return fail('Invalid account credentials', 401);
     }
 

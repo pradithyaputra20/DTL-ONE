@@ -49,6 +49,9 @@ export async function POST(req: NextRequest) {
     let quantity = 0;
     let date = '';
     let time = '';
+    let supplierName: string | null = null;
+    let supplierOrigin: string | null = null;
+    let invoiceNumber: string | null = null;
     let description: string | null = null;
     let attachment = null;
 
@@ -59,6 +62,9 @@ export async function POST(req: NextRequest) {
       quantity = Number(form.get('quantity'));
       date = String(form.get('date') ?? '');
       time = String(form.get('time') ?? '09:00');
+      supplierName = form.get('supplierName') ? String(form.get('supplierName')) : null;
+      supplierOrigin = form.get('supplierOrigin') ? String(form.get('supplierOrigin')) : null;
+      invoiceNumber = form.get('invoiceNumber') ? String(form.get('invoiceNumber')) : null;
       description = form.get('description') ? String(form.get('description')) : null;
       const file = form.get('evidence');
       if (file instanceof File && file.size > 0) {
@@ -71,6 +77,9 @@ export async function POST(req: NextRequest) {
       quantity = Number(body?.quantity);
       date = typeof body?.date === 'string' ? body.date : '';
       time = typeof body?.time === 'string' ? body.time : '09:00';
+      supplierName = typeof body?.supplierName === 'string' ? body.supplierName : null;
+      supplierOrigin = typeof body?.supplierOrigin === 'string' ? body.supplierOrigin : null;
+      invoiceNumber = typeof body?.invoiceNumber === 'string' ? body.invoiceNumber : null;
       description = typeof body?.description === 'string' ? body.description : null;
     }
 
@@ -83,6 +92,9 @@ export async function POST(req: NextRequest) {
       quantity,
       date,
       time,
+      supplierName,
+      supplierOrigin,
+      invoiceNumber,
       description,
       attachment,
     });

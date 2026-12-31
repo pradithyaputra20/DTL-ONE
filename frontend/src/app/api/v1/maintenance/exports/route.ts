@@ -74,8 +74,15 @@ export async function GET(req: NextRequest) {
       type: sp.get('type') ?? undefined,
       vehicleId: sp.get('vehicleId') ? Number(sp.get('vehicleId')) : undefined,
     });
+    const { transactions: reportTransactions } = await listMaintenanceTransactions(db, auth.workspaceId, {
+      startDate: report.startDate,
+      endDate: report.endDate,
+      type: sp.get('type') ?? undefined,
+      vehicleId: sp.get('vehicleId') ? Number(sp.get('vehicleId')) : undefined,
+      limit: 500,
+    });
     const label = `${granularity.toUpperCase()}${sp.get('type') ? ` - ${sp.get('type')}` : ''}`;
-    const buf = await buildMaintenanceReportXlsx(report, label);
+    const buf = await buildMaintenanceReportXlsx(report, label, reportTransactions);
     return new NextResponse(new Uint8Array(buf), {
       status: 200,
       headers: {

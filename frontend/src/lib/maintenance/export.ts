@@ -5,6 +5,21 @@ import type {
   VehicleRecord,
 } from '@/types/maintenance';
 
+export const UNIFIED_MAINTENANCE_EXPORT_HEADERS = [
+  'No',
+  'Tanggal',
+  'Jam',
+  'Jenis Maintenance (In/Out)',
+  'Nomor Invoice',
+  'Plat Nomor',
+  'Driver/Supplier',
+  'Category',
+  'Nama Sparepart',
+  'Jumlah',
+  'Keterangan',
+  'Bukti',
+] as const;
+
 function styleHeaderRow(row: ExcelJS.Row): void {
   row.font = { bold: true, color: { argb: 'FFFFFFFF' } };
   row.fill = {
@@ -16,9 +31,97 @@ function styleHeaderRow(row: ExcelJS.Row): void {
   row.height = 24;
 }
 
+export function formatDriverOrSupplier(
+  tx: MaintenanceTransactionRecord,
+  fallbackVehicle?: VehicleRecord
+): string {
+  if (tx.type === 'stock_in') {
+    const name = tx.supplierName?.trim() || '';
+    const origin = tx.supplierOrigin?.trim() || '';
+    if (name && origin) return `${name} (${origin})`;
+    if (name) return name;
+    if (origin) return origin;
+    return '-';
+  }
+  return tx.driverName?.trim() || fallbackVehicle?.driver?.trim() || '-';
+}
+
+function populateUnifiedMaintenanceSheet(
+  sheet: ExcelJS.Worksheet,
+  transactions: MaintenanceTransactionRecord[],
+  fallbackVehicle?: VehicleRecord
+): void {
+  sheet.columns = [
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[0], key: 'no', width: 6 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[1], key: 'tanggal', width: 14 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[2], key: 'jam', width: 10 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[3], key: 'jenis', width: 26 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[4], key: 'invoice', width: 20 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[5], key: 'plat', width: 16 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[6], key: 'actor', width: 28 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[7], key: 'category', width: 18 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[8], key: 'sparepart', width: 26 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[9], key: 'jumlah', width: 16 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[10], key: 'keterangan', width: 32 },
+    { header: UNIFIED_MAINTENANCE_EXPORT_HEADERS[11], key: 'bukti', width: 24 },
+  ];
+  styleHeaderRow(sheet.getRow(1));
+
+  const qtyFmt = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 });
+  let rowNum = 1;
+
+  for (const tx of transactions) {
+    const isIn = tx.type === 'stock_in';
+    const jenisLabel = isIn ? 'In' : 'Out';
+    const invoiceText = tx.invoiceNumber?.trim() || '-';
+    // Stock In intentionally leaves Plat Nomor blank.
+    const plateText = isIn ? '' : tx.plateNumber || fallbackVehicle?.plateNumber || '-';
+    const actorText = formatDriverOrSupplier(tx, fallbackVehicle);
+    const evidenceText =
+      tx.attachments.length > 0 ? tx.attachments.map((a) => a.fileName).join(', ') : '-';
+
+    if (tx.items.length === 0) {
+      sheet.addRow({
+        no: rowNum++,
+        tanggal: tx.transactionDate,
+        jam: tx.transactionTime,
+        jenis: jenisLabel,
+        invoice: invoiceText,
+        plat: plateText,
+        actor: actorText,
+        category: '-',
+        sparepart: '-',
+        jumlah: '-',
+        keterangan: tx.description || '-',
+        bukti: evidenceText,
+      });
+      continue;
+    }
+
+    for (const item of tx.items) {
+      sheet.addRow({
+        no: rowNum++,
+        tanggal: tx.transactionDate,
+        jam: tx.transactionTime,
+        jenis: jenisLabel,
+        invoice: invoiceText,
+        plat: plateText,
+        actor: actorText,
+        category: item.categoryName,
+        sparepart: item.sparepartName,
+        jumlah: `${qtyFmt.format(item.quantity)} ${item.unit}`,
+        keterangan: tx.description || '-',
+        bukti: evidenceText,
+      });
+    }
+  }
+
+  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+}
+
 /**
- * Generates Maintenance Center History Excel export.
- * Intentionally excludes any monetary, price, or cost column per PRD §17.
+ * Generates Maintenance Center History Excel export (Stock In & Stock Out).
+ * Uses unified quantity-only columns with zero price/cost fields.
  */
 export async function buildMaintenanceHistoryXlsx(
   transactions: MaintenanceTransactionRecord[]
@@ -28,71 +131,14 @@ export async function buildMaintenanceHistoryXlsx(
   wb.created = new Date();
 
   const sheet = wb.addWorksheet('Maintenance History');
-  sheet.columns = [
-    { header: 'No', key: 'no', width: 6 },
-    { header: 'Transaction ID', key: 'code', width: 22 },
-    { header: 'Type', key: 'type', width: 12 },
-    { header: 'Date & Time', key: 'dateTime', width: 20 },
-    { header: 'Vehicle', key: 'vehicle', width: 18 },
-    { header: 'Sparepart', key: 'sparepart', width: 26 },
-    { header: 'Category', key: 'category', width: 18 },
-    { header: 'Quantity', key: 'quantity', width: 12 },
-    { header: 'Unit', key: 'unit', width: 10 },
-    { header: 'Description', key: 'description', width: 32 },
-    { header: 'Evidence', key: 'evidence', width: 24 },
-  ];
-  styleHeaderRow(sheet.getRow(1));
+  populateUnifiedMaintenanceSheet(sheet, transactions);
 
-  let rowNum = 1;
-  for (const tx of transactions) {
-    const typeLabel = tx.type === 'stock_in' ? 'Stock In' : 'Stock Out';
-    const evidenceText =
-      tx.attachments.length > 0 ? tx.attachments.map((a) => a.fileName).join(', ') : '-';
-    const vehicleText = tx.plateNumber ? `${tx.plateNumber}` : '-';
-
-    if (tx.items.length === 0) {
-      sheet.addRow({
-        no: rowNum++,
-        code: tx.transactionCode,
-        type: typeLabel,
-        dateTime: `${tx.transactionDate} ${tx.transactionTime}`,
-        vehicle: vehicleText,
-        sparepart: '-',
-        category: '-',
-        quantity: 0,
-        unit: '-',
-        description: tx.description || '-',
-        evidence: evidenceText,
-      });
-      continue;
-    }
-
-    for (const item of tx.items) {
-      const row = sheet.addRow({
-        no: rowNum++,
-        code: tx.transactionCode,
-        type: typeLabel,
-        dateTime: `${tx.transactionDate} ${tx.transactionTime}`,
-        vehicle: vehicleText,
-        sparepart: item.sparepartName,
-        category: item.categoryName,
-        quantity: item.quantity,
-        unit: item.unit,
-        description: tx.description || '-',
-        evidence: evidenceText,
-      });
-      row.getCell('quantity').numFmt = '#,##0.####';
-    }
-  }
-
-  sheet.views = [{ state: 'frozen', ySplit: 1 }];
   const arrayBuffer = await wb.xlsx.writeBuffer();
   return Buffer.from(arrayBuffer);
 }
 
 /**
- * Generates Vehicle Maintenance History Excel export.
- * Exact required columns per PRD §17.1 (ZERO price/cost columns).
+ * Generates Vehicle Maintenance History Excel export using the unified format.
  */
 export async function buildVehicleHistoryXlsx(
   vehicle: VehicleRecord,
@@ -103,47 +149,20 @@ export async function buildVehicleHistoryXlsx(
   wb.created = new Date();
 
   const sheet = wb.addWorksheet('Vehicle History');
-  sheet.columns = [
-    { header: 'No', key: 'no', width: 6 },
-    { header: 'Plat Nomor', key: 'plate', width: 16 },
-    { header: 'Sopir', key: 'driver', width: 20 },
-    { header: 'Tanggal & Jam', key: 'dateTime', width: 20 },
-    { header: 'Kebutuhan', key: 'item', width: 28 },
-    { header: 'Jumlah', key: 'qty', width: 16 },
-    { header: 'Keterangan', key: 'notes', width: 32 },
-    { header: 'Bukti', key: 'evidence', width: 24 },
-  ];
-  styleHeaderRow(sheet.getRow(1));
+  populateUnifiedMaintenanceSheet(sheet, transactions, vehicle);
 
-  let rowNum = 1;
-  for (const tx of transactions) {
-    const evidenceText =
-      tx.attachments.length > 0 ? tx.attachments.map((a) => a.fileName).join(', ') : '-';
-    for (const item of tx.items) {
-      sheet.addRow({
-        no: rowNum++,
-        plate: vehicle.plateNumber,
-        driver: tx.driverName || vehicle.driver,
-        dateTime: `${tx.transactionDate} ${tx.transactionTime}`,
-        item: `${item.sparepartName} (${item.categoryName})`,
-        qty: `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 }).format(item.quantity)} ${item.unit}`,
-        notes: tx.description || '-',
-        evidence: evidenceText,
-      });
-    }
-  }
-
-  sheet.views = [{ state: 'frozen', ySplit: 1 }];
   const arrayBuffer = await wb.xlsx.writeBuffer();
   return Buffer.from(arrayBuffer);
 }
 
 /**
- * Generates Maintenance Center Summary Report Excel export (quantity-only).
+ * Generates Maintenance Center Summary Report Excel export (quantity-only),
+ * including a synchronized "Transactions (In & Out)" sheet matching the unified format.
  */
 export async function buildMaintenanceReportXlsx(
   report: MaintenanceReportData,
-  filterLabel: string
+  filterLabel: string,
+  transactions: MaintenanceTransactionRecord[] = []
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'DTL ONE Maintenance Center';
@@ -163,6 +182,9 @@ export async function buildMaintenanceReportXlsx(
   summarySheet.addRow({ metric: 'Total Stock Out Quantity', value: report.summary.totalStockOutQty });
   summarySheet.addRow({ metric: 'Current Total Stock Quantity', value: report.summary.currentStockQty });
   summarySheet.addRow({ metric: 'Low / Out of Stock Spareparts', value: report.summary.lowStockCount });
+
+  const txSheet = wb.addWorksheet('Transactions (In & Out)');
+  populateUnifiedMaintenanceSheet(txSheet, transactions);
 
   const topSheet = wb.addWorksheet('Top Used Spareparts');
   topSheet.columns = [

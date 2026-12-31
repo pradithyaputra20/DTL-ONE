@@ -238,6 +238,9 @@ export async function listMaintenanceTransactions(
       LOWER(t.transaction_code) LIKE ? OR
       LOWER(COALESCE(t.description, '')) LIKE ? OR
       LOWER(COALESCE(t.driver_name, '')) LIKE ? OR
+      LOWER(COALESCE(t.supplier_name, '')) LIKE ? OR
+      LOWER(COALESCE(t.supplier_origin, '')) LIKE ? OR
+      LOWER(COALESCE(t.invoice_number, '')) LIKE ? OR
       LOWER(COALESCE(v.plate_number, '')) LIKE ? OR
       EXISTS (
         SELECT 1 FROM maintenance_transaction_items mi
@@ -247,7 +250,7 @@ export async function listMaintenanceTransactions(
         )
       )
     )`);
-    params.push(q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q);
   }
 
   const whereSql = where.join(' AND ');
@@ -343,6 +346,9 @@ export async function listMaintenanceTransactions(
       plateNumber: r.plate_number ? String(r.plate_number) : null,
       vehicleName: r.vehicle_name ? String(r.vehicle_name) : null,
       driverName: r.driver_name ? String(r.driver_name) : null,
+      supplierName: r.supplier_name ? String(r.supplier_name) : null,
+      supplierOrigin: r.supplier_origin ? String(r.supplier_origin) : null,
+      invoiceNumber: r.invoice_number ? String(r.invoice_number) : null,
       transactionDate: String(r.transaction_date),
       transactionTime: String(r.transaction_time),
       description: r.description ? String(r.description) : null,
@@ -391,6 +397,9 @@ export async function getMaintenanceTransactionById(
     plateNumber: row.plate_number ? String(row.plate_number) : null,
     vehicleName: row.vehicle_name ? String(row.vehicle_name) : null,
     driverName: row.driver_name ? String(row.driver_name) : null,
+    supplierName: row.supplier_name ? String(row.supplier_name) : null,
+    supplierOrigin: row.supplier_origin ? String(row.supplier_origin) : null,
+    invoiceNumber: row.invoice_number ? String(row.invoice_number) : null,
     transactionDate: String(row.transaction_date),
     transactionTime: String(row.transaction_time),
     description: row.description ? String(row.description) : null,
@@ -425,6 +434,9 @@ export interface StockInParams {
   quantity: number;
   date: string;
   time: string;
+  supplierName?: string | null;
+  supplierOrigin?: string | null;
+  invoiceNumber?: string | null;
   description?: string | null;
   attachment?: {
     fileName: string;
@@ -476,14 +488,18 @@ export async function recordStockIn(db: DbClient, params: StockInParams): Promis
       `
         INSERT INTO maintenance_transactions (
           public_id, transaction_code, workspace_id, user_id, type,
-          vehicle_id, driver_name, transaction_date, transaction_time, description,
+          vehicle_id, driver_name, supplier_name, supplier_origin, invoice_number,
+          transaction_date, transaction_time, description,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'stock_in', NULL, NULL, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, 'stock_in', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       randomUUID(),
       code,
       params.workspaceId,
       params.userId,
+      params.supplierName?.trim() || null,
+      params.supplierOrigin?.trim() || null,
+      params.invoiceNumber?.trim() || null,
       params.date,
       time,
       params.description?.trim() || null,

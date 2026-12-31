@@ -25,11 +25,13 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  const usernameWithSuffix = raw.includes('@') ? raw : `${raw}@dtl.id`;
   const db = await getDb();
   const userRow = await db.get<{ id: number; email: string; status: string }>(
-    'SELECT id, email, status FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?',
+    'SELECT id, email, status FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? OR LOWER(username) = ?',
     raw,
-    raw
+    raw,
+    usernameWithSuffix
   );
 
   let resetPreviewUrl: string | undefined;

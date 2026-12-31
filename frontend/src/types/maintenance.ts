@@ -100,6 +100,9 @@ export interface MaintenanceTransactionRecord {
   plateNumber: string | null;
   vehicleName: string | null;
   driverName: string | null;
+  supplierName: string | null;
+  supplierOrigin: string | null;
+  invoiceNumber: string | null;
   transactionDate: string;
   transactionTime: string;
   description: string | null;

@@ -216,70 +216,83 @@ export function MaintenanceHistoryView() {
       ) : (
         <div className="bg-surface border border-outline rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[980px]">
+            <table className="w-full text-left border-collapse min-w-[1140px]">
               <thead>
                 <tr className="bg-surface-container-high border-b border-outline text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
                   <th className="py-3 px-3">No</th>
-                  <th className="py-3 px-3">Transaction ID</th>
-                  <th className="py-3 px-3">Type</th>
-                  <th className="py-3 px-3">Date & Time</th>
-                  <th className="py-3 px-3">Vehicle</th>
-                  <th className="py-3 px-3">Sparepart</th>
+                  <th className="py-3 px-3">Tanggal</th>
+                  <th className="py-3 px-3">Jam</th>
+                  <th className="py-3 px-3">Jenis (In/Out)</th>
+                  <th className="py-3 px-3">No. Invoice</th>
+                  <th className="py-3 px-3">Plat Nomor</th>
+                  <th className="py-3 px-3">Driver / Supplier</th>
                   <th className="py-3 px-3">Category</th>
-                  <th className="py-3 px-3 text-right">Quantity</th>
-                  <th className="py-3 px-3">Unit</th>
-                  <th className="py-3 px-3">Description</th>
-                  <th className="py-3 px-3">Evidence</th>
+                  <th className="py-3 px-3">Nama Sparepart</th>
+                  <th className="py-3 px-3 text-right">Jumlah</th>
+                  <th className="py-3 px-3">Keterangan</th>
+                  <th className="py-3 px-3">Bukti</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline text-[13px]">
-                {flatRows.map(({ tx, item }, idx) => (
-                  <tr
-                    key={`${tx.id}-${item.id}`}
-                    onClick={() => setSelectedTx(tx)}
-                    className="dtl-row-hover cursor-pointer"
-                  >
-                    <td className="py-2.5 px-3 text-on-surface-variant tabular-nums">{idx + 1}</td>
-                    <td className="py-2.5 px-3 font-mono text-[12px] font-semibold text-on-surface whitespace-nowrap">
-                      {tx.transactionCode}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <StatusBadge tone={tx.type === 'stock_in' ? 'income' : 'warning'}>
-                        {tx.type === 'stock_in' ? 'Stock In' : 'Stock Out'}
-                      </StatusBadge>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap text-on-surface tabular-nums">
-                      {formatShortDate(tx.transactionDate)} {tx.transactionTime}
-                    </td>
-                    <td className="py-2.5 px-3 text-on-surface whitespace-nowrap">
-                      {tx.plateNumber || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 font-medium text-on-surface">{item.sparepartName}</td>
-                    <td className="py-2.5 px-3 text-on-surface-variant">{item.categoryName}</td>
-                    <td className="py-2.5 px-3 text-right font-semibold text-on-surface tabular-nums">
-                      {formatQuantityDisplay(item.quantity)}
-                    </td>
-                    <td className="py-2.5 px-3 text-on-surface-variant">{item.unit}</td>
-                    <td className="py-2.5 px-3 text-on-surface-variant max-w-[200px] truncate">
-                      {tx.description || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      {tx.attachments.length > 0 ? (
-                        <a
-                          href={tx.attachments[0].url}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="text-on-surface font-semibold underline underline-offset-2 text-[12px]"
-                        >
-                          View ({tx.attachments.length})
-                        </a>
-                      ) : (
-                        <span className="text-on-surface-variant">-</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {flatRows.map(({ tx, item }, idx) => {
+                  const isIn = tx.type === 'stock_in';
+                  const supplierLabel =
+                    tx.supplierName && tx.supplierOrigin
+                      ? `${tx.supplierName} (${tx.supplierOrigin})`
+                      : tx.supplierName || tx.supplierOrigin || '-';
+                  return (
+                    <tr
+                      key={`${tx.id}-${item.id}`}
+                      onClick={() => setSelectedTx(tx)}
+                      className="dtl-row-hover cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3 text-on-surface-variant tabular-nums">{idx + 1}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-on-surface tabular-nums">
+                        {formatShortDate(tx.transactionDate)}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-on-surface-variant tabular-nums">
+                        {tx.transactionTime}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <StatusBadge tone={isIn ? 'income' : 'warning'}>
+                          {isIn ? 'In' : 'Out'}
+                        </StatusBadge>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[12px] text-on-surface whitespace-nowrap">
+                        {tx.invoiceNumber || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-on-surface whitespace-nowrap">
+                        {isIn ? '' : tx.plateNumber || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-on-surface max-w-[210px] truncate">
+                        {isIn ? supplierLabel : tx.driverName || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-on-surface-variant">{item.categoryName}</td>
+                      <td className="py-2.5 px-3 font-medium text-on-surface">{item.sparepartName}</td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-on-surface tabular-nums whitespace-nowrap">
+                        {formatQuantityDisplay(item.quantity)} {item.unit}
+                      </td>
+                      <td className="py-2.5 px-3 text-on-surface-variant max-w-[200px] truncate">
+                        {tx.description || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {tx.attachments.length > 0 ? (
+                          <a
+                            href={tx.attachments[0].url}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-on-surface font-semibold underline underline-offset-2 text-[12px]"
+                          >
+                            View ({tx.attachments.length})
+                          </a>
+                        ) : (
+                          <span className="text-on-surface-variant">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -309,6 +322,19 @@ export function MaintenanceHistoryView() {
                 </p>
                 <p className="text-on-surface-variant text-[12px]">
                   Driver: {selectedTx.driverName || '-'}
+                </p>
+              </div>
+            ) : selectedTx.type === 'stock_in' &&
+              (selectedTx.supplierName || selectedTx.supplierOrigin || selectedTx.invoiceNumber) ? (
+              <div className="p-3 rounded-xl bg-surface-container border border-outline text-[13px] space-y-0.5">
+                <p className="font-semibold text-on-surface">
+                  Supplier: {selectedTx.supplierName || '-'}
+                </p>
+                <p className="text-on-surface-variant text-[12px]">
+                  Asal: {selectedTx.supplierOrigin || '-'}
+                </p>
+                <p className="text-on-surface-variant text-[12px] font-mono">
+                  No. Invoice: {selectedTx.invoiceNumber || '-'}
                 </p>
               </div>
             ) : null}

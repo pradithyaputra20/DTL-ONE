@@ -99,3 +99,29 @@ test('ensureReferenceRates and seedWorkspaceStarters work cleanly without demo s
     else process.env.DTL_ENABLE_LOCAL_SEED = prevSeedFlag;
   }
 });
+
+test('Bare handle lookup resolves DUDUI to DUDUI@DTL.Id (case-insensitive)', async () => {
+  const db = await createIsolatedTestDb(':memory:');
+  const now = new Date().toISOString();
+  await db.run(
+    `
+      INSERT INTO users (public_id, name, first_name, last_name, username, email, password_hash, role, email_verified_at, status, created_at, updated_at)
+      VALUES ('bare-handle-pub-1', 'Dudui Test', 'Dudui', 'Test', 'DUDUI@DTL.Id', 'dudui@example.com', 'hash', 'admin', ?, 'active', ?, ?)
+    `,
+    now,
+    now,
+    now
+  );
+
+  const rawIdentifier = 'dudui';
+  const withSuffix = rawIdentifier.includes('@') ? rawIdentifier : `${rawIdentifier}@dtl.id`;
+  const row = await db.get<{ username: string; email: string }>(
+    'SELECT username, email FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? OR LOWER(username) = ?',
+    rawIdentifier,
+    rawIdentifier,
+    withSuffix
+  );
+  assert.ok(row);
+  assert.equal(row.username, 'DUDUI@DTL.Id');
+  assert.equal(row.email, 'dudui@example.com');
+});

@@ -77,6 +77,9 @@ export function StockTransactionModal({
   const [inCategoryId, setInCategoryId] = useState('');
   const [inSparepartId, setInSparepartId] = useState('');
   const [inQuantity, setInQuantity] = useState('');
+  const [supplierName, setSupplierName] = useState('');
+  const [supplierOrigin, setSupplierOrigin] = useState('');
+  const [invoiceNumber, setInvoiceNumber] = useState('');
 
   // Stock Out fields
   const [vehicleId, setVehicleId] = useState('');
@@ -96,6 +99,9 @@ export function StockTransactionModal({
     if (fileRef.current) fileRef.current.value = '';
     setError(null);
     setInQuantity('');
+    setSupplierName('');
+    setSupplierOrigin('');
+    setInvoiceNumber('');
 
     let active = true;
     setLoadingRefs(true);
@@ -191,6 +197,9 @@ export function StockTransactionModal({
         form.append('quantity', String(qty));
         form.append('date', date);
         form.append('time', time);
+        if (supplierName.trim()) form.append('supplierName', supplierName.trim());
+        if (supplierOrigin.trim()) form.append('supplierOrigin', supplierOrigin.trim());
+        if (invoiceNumber.trim()) form.append('invoiceNumber', invoiceNumber.trim());
         if (description.trim()) form.append('description', description.trim());
         form.append('evidence', evidenceFile);
         res = await apiFetch('/api/v1/maintenance/stock-in', { method: 'POST', body: form });
@@ -203,6 +212,9 @@ export function StockTransactionModal({
             quantity: qty,
             date,
             time,
+            supplierName: supplierName.trim() || null,
+            supplierOrigin: supplierOrigin.trim() || null,
+            invoiceNumber: invoiceNumber.trim() || null,
             description: description.trim() || null,
           }),
         });
@@ -390,6 +402,49 @@ export function StockTransactionModal({
                     Current stock: {formatQuantityDisplay(selectedInPart.currentStock)} {selectedInPart.unit}
                   </p>
                 ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="si-supplier" className="text-[12px] font-semibold text-on-surface">
+                    4. Nama Supplier
+                  </label>
+                  <input
+                    id="si-supplier"
+                    type="text"
+                    value={supplierName}
+                    onChange={(e) => setSupplierName(e.target.value)}
+                    placeholder="e.g. PT Sumber Oli Jaya"
+                    className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="si-origin" className="text-[12px] font-semibold text-on-surface">
+                    5. Asal Supplier
+                  </label>
+                  <input
+                    id="si-origin"
+                    type="text"
+                    value={supplierOrigin}
+                    onChange={(e) => setSupplierOrigin(e.target.value)}
+                    placeholder="e.g. Surabaya / Jakarta"
+                    className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="si-invoice" className="text-[12px] font-semibold text-on-surface">
+                  6. Nomor Invoice
+                </label>
+                <input
+                  id="si-invoice"
+                  type="text"
+                  value={invoiceNumber}
+                  onChange={(e) => setInvoiceNumber(e.target.value)}
+                  placeholder="e.g. INV/2026/12/001"
+                  className="h-10 px-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] font-mono text-on-surface"
+                />
               </div>
             </>
           ) : (

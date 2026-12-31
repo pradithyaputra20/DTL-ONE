@@ -631,6 +631,9 @@ export async function initSchema(db: DbClient): Promise<void> {
   await ensureColumn('allowed_emails', 'invited_role', "TEXT DEFAULT 'admin'");
   await ensureColumn('wallets', 'icon', 'TEXT');
   await ensureColumn('spareparts', 'icon', 'TEXT');
+  await ensureColumn('maintenance_transactions', 'supplier_name', 'TEXT');
+  await ensureColumn('maintenance_transactions', 'supplier_origin', 'TEXT');
+  await ensureColumn('maintenance_transactions', 'invoice_number', 'TEXT');
 
   await db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL;

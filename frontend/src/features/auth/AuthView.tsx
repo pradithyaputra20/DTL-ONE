@@ -424,7 +424,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
             {isLogin ? (
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="auth-identifier" className="text-[13px] font-medium text-on-surface">
-                  Email or @DTL.Id Account
+                  Email or Account Username
                 </label>
                 <input
                   id="auth-identifier"
@@ -432,7 +432,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="name@example.com or AccountName@DTL.Id"
+                  placeholder="name@example.com, NamaAkun, or NamaAkun@DTL.Id"
                   className="h-11 px-3.5 rounded-[10px] border border-outline-strong bg-surface text-[14px] text-on-surface placeholder:text-on-surface-variant"
                 />
               </div>
