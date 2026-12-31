@@ -52,6 +52,18 @@ export async function requireAuth(req: NextRequest): Promise<
   return { user, workspaceId: access.workspaceId, role: access.role };
 }
 
+export async function requireSuperAdmin(req: NextRequest): Promise<
+  | { user: SessionUser; workspaceId: number; role: UserRole; error?: undefined }
+  | { error: NextResponse; user?: undefined; workspaceId?: undefined; role?: undefined }
+> {
+  const auth = await requireAuth(req);
+  if (auth.error) return auth;
+  if (auth.user.role !== 'super_admin') {
+    return { error: fail('Super Admin authorization required', 403) };
+  }
+  return auth;
+}
+
 export function parseIntId(raw: string): number | null {
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) return null;

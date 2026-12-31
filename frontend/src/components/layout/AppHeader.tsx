@@ -4,35 +4,37 @@ import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAppContext } from '@/components/layout/AppContext';
 import { apiFetch } from '@/lib/api/client';
+import { isAdminOnlyRole } from '@/lib/auth/roles';
 import { formatMonthLabel, formatRateDisplay, formatShortDate, shiftMonthKey } from '@/lib/formatters/client';
+import type { TranslationKey } from '@/lib/i18n/translations';
 
-const PAGE_TITLES: Array<{ match: string; title: string }> = [
-  { match: '/wallets', title: 'Wallets' },
-  { match: '/transactions', title: 'Transactions' },
-  { match: '/reports', title: 'Financial Reports' },
-  { match: '/budget', title: 'Budget & Categories' },
-  { match: '/calendar', title: 'Calendar' },
-  { match: '/goals', title: 'Goals' },
-  { match: '/debts', title: 'Debts & Receivables' },
-  { match: '/split-bills', title: 'Split Bills' },
-  { match: '/recurring', title: 'Recurring & Installments' },
-  { match: '/assets', title: 'Assets & Investments' },
-  { match: '/import-export', title: 'Import & Export' },
-  { match: '/ai-assistant', title: 'AI Assistant' },
-  { match: '/settings', title: 'Settings' },
-  { match: '/maintenance/stock', title: 'Sparepart Stock' },
-  { match: '/maintenance/history', title: 'Maintenance History' },
-  { match: '/maintenance/reports', title: 'Maintenance Report' },
-  { match: '/maintenance/categories', title: 'Stock & Categories' },
-  { match: '/maintenance/vehicles/', title: 'Vehicle Detail' },
-  { match: '/maintenance/vehicles', title: 'Vehicle Status & Calendar' },
-  { match: '/maintenance', title: 'Maintenance Center' },
+const PAGE_TITLES: Array<{ match: string; titleKey: TranslationKey }> = [
+  { match: '/wallets', titleKey: 'page.wallets' },
+  { match: '/transactions', titleKey: 'page.transactions' },
+  { match: '/reports', titleKey: 'page.reports' },
+  { match: '/budget', titleKey: 'page.budget' },
+  { match: '/calendar', titleKey: 'page.calendar' },
+  { match: '/goals', titleKey: 'page.goals' },
+  { match: '/debts', titleKey: 'page.debts' },
+  { match: '/split-bills', titleKey: 'page.splitBills' },
+  { match: '/recurring', titleKey: 'page.recurring' },
+  { match: '/assets', titleKey: 'page.assets' },
+  { match: '/import-export', titleKey: 'page.importExport' },
+  { match: '/ai-assistant', titleKey: 'page.aiAssistant' },
+  { match: '/settings', titleKey: 'page.settings' },
+  { match: '/maintenance/stock', titleKey: 'page.maintenanceStock' },
+  { match: '/maintenance/history', titleKey: 'page.maintenanceHistory' },
+  { match: '/maintenance/reports', titleKey: 'page.maintenanceReports' },
+  { match: '/maintenance/categories', titleKey: 'page.maintenanceCategories' },
+  { match: '/maintenance/vehicles/', titleKey: 'page.vehicleDetail' },
+  { match: '/maintenance/vehicles', titleKey: 'page.maintenanceVehicles' },
+  { match: '/maintenance', titleKey: 'page.maintenance' },
 ];
 
-function resolvePageTitle(pathname: string): string {
-  if (pathname === '/' || pathname === '/dashboard') return 'Overview';
+function resolvePageTitle(pathname: string, t: (k: TranslationKey) => string): string {
+  if (pathname === '/' || pathname === '/dashboard') return t('page.overview');
   const found = PAGE_TITLES.find((item) => pathname === item.match || pathname.startsWith(`${item.match}/`));
-  return found ? found.title : 'DTL ONE';
+  return found ? t(found.titleKey) : 'DTL ONE';
 }
 
 const TICKER_ORDER = ['USD/IDR', 'EUR/IDR', 'SGD/IDR', 'XAU/IDR', 'BTC/IDR', 'ETH/IDR'];
@@ -41,6 +43,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
   const pathname = usePathname();
   const router = useRouter();
   const {
+    user,
     periodMonth,
     setPeriodMonth,
     exchangeRates,
@@ -50,8 +53,11 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
     setSearchQuery,
     theme,
     toggleTheme,
+    t,
     notify,
   } = useAppContext();
+
+  const isAdminOnly = isAdminOnlyRole(user.role);
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
@@ -59,7 +65,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
-  const pageTitle = resolvePageTitle(pathname);
+  const pageTitle = resolvePageTitle(pathname, t);
 
   const tickerRates = TICKER_ORDER.map((pair) => exchangeRates.find((r) => r.pair === pair)).filter(
     (r): r is NonNullable<typeof r> => Boolean(r)
@@ -109,73 +115,77 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
 
   return (
     <div className="sticky top-0 z-30">
-      <div className="bg-dtl-navy-dark text-on-sidebar border-b border-dtl-navy-hover h-9 flex items-center overflow-hidden">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-dtl-muted-nav whitespace-nowrap shrink-0 px-4 lg:px-6 h-full flex items-center border-r border-dtl-navy-hover bg-dtl-navy-dark z-10">
-          Ref. rates
-        </span>
-        {visibleRates.length === 0 ? (
-          <div className="px-4">
-            <span className="font-mono text-[11px] text-dtl-muted-nav whitespace-nowrap">No quotes loaded</span>
-          </div>
-        ) : (
-          <div className="dtl-marquee-viewport h-full flex items-center">
-            <div className="dtl-marquee-track" data-paused={tickerPaused ? 'true' : 'false'}>
-              {[0, 1].map((dupIdx) => (
-                <div
-                  key={dupIdx}
-                  aria-hidden={dupIdx === 1}
-                  className="flex items-center gap-6 pr-6 shrink-0"
-                >
-                  {visibleRates.map((rate) => {
-                    const label =
-                      rate.pair === 'BTC/IDR' ? 'BTC' : rate.pair === 'ETH/IDR' ? 'ETH' : rate.pair;
-                    const positive = rate.changePercent > 0;
-                    const negative = rate.changePercent < 0;
-                    return (
-                      <div key={`${dupIdx}-${rate.pair}`} className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                        <span className="text-[11px] font-medium text-dtl-muted-nav">{label}</span>
-                        <span className="font-mono text-[11px] font-medium text-on-sidebar tabular-nums">
-                          {formatRateDisplay(rate.pair, rate.rateDisplay)}
-                        </span>
-                        {rate.changePercent !== 0 ? (
-                          <span
-                            className={`font-mono text-[10px] tabular-nums ${
-                              positive ? 'text-primary' : negative ? 'text-dtl-soft-red' : 'text-dtl-muted-nav'
-                            }`}
-                          >
-                            {positive ? '+' : ''}
-                            {rate.changePercent.toFixed(2)}%
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+      {!isAdminOnly ? (
+        <div className="bg-dtl-navy-dark text-on-sidebar border-b border-dtl-navy-hover h-9 flex items-center overflow-hidden">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-dtl-muted-nav whitespace-nowrap shrink-0 px-4 lg:px-6 h-full flex items-center border-r border-dtl-navy-hover bg-dtl-navy-dark z-10">
+            {t('header.refRates')}
+          </span>
+          {visibleRates.length === 0 ? (
+            <div className="px-4">
+              <span className="font-mono text-[11px] text-dtl-muted-nav whitespace-nowrap">
+                {t('header.noQuotes')}
+              </span>
             </div>
-          </div>
-        )}
-        {visibleRates.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => setTickerPaused((prev) => !prev)}
-            aria-label={tickerPaused ? 'Resume market ticker' : 'Pause market ticker'}
-            title={tickerPaused ? 'Resume market ticker' : 'Pause market ticker'}
-            className="shrink-0 w-9 h-full border-l border-dtl-navy-hover bg-dtl-navy-dark text-dtl-muted-nav hover:text-on-sidebar flex items-center justify-center transition-colors z-10"
-          >
-            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-              {tickerPaused ? 'play_arrow' : 'pause'}
-            </span>
-          </button>
-        ) : null}
-      </div>
+          ) : (
+            <div className="dtl-marquee-viewport h-full flex items-center">
+              <div className="dtl-marquee-track" data-paused={tickerPaused ? 'true' : 'false'}>
+                {[0, 1].map((dupIdx) => (
+                  <div
+                    key={dupIdx}
+                    aria-hidden={dupIdx === 1}
+                    className="flex items-center gap-6 pr-6 shrink-0"
+                  >
+                    {visibleRates.map((rate) => {
+                      const label =
+                        rate.pair === 'BTC/IDR' ? 'BTC' : rate.pair === 'ETH/IDR' ? 'ETH' : rate.pair;
+                      const positive = rate.changePercent > 0;
+                      const negative = rate.changePercent < 0;
+                      return (
+                        <div key={`${dupIdx}-${rate.pair}`} className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                          <span className="text-[11px] font-medium text-dtl-muted-nav">{label}</span>
+                          <span className="font-mono text-[11px] font-medium text-on-sidebar tabular-nums">
+                            {formatRateDisplay(rate.pair, rate.rateDisplay)}
+                          </span>
+                          {rate.changePercent !== 0 ? (
+                            <span
+                              className={`font-mono text-[10px] tabular-nums ${
+                                positive ? 'text-primary' : negative ? 'text-dtl-soft-red' : 'text-dtl-muted-nav'
+                              }`}
+                            >
+                              {positive ? '+' : ''}
+                              {rate.changePercent.toFixed(2)}%
+                            </span>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {visibleRates.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setTickerPaused((prev) => !prev)}
+              aria-label={tickerPaused ? 'Resume market ticker' : 'Pause market ticker'}
+              title={tickerPaused ? 'Resume market ticker' : 'Pause market ticker'}
+              className="shrink-0 w-9 h-full border-l border-dtl-navy-hover bg-dtl-navy-dark text-dtl-muted-nav hover:text-on-sidebar flex items-center justify-center transition-colors z-10"
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                {tickerPaused ? 'play_arrow' : 'pause'}
+              </span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <header className="bg-surface border-b border-outline px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onOpenMobileNav}
-            aria-label="Open navigation menu"
+            aria-label={t('nav.openMenu')}
             className="lg:hidden dtl-tap w-9 h-9 rounded-[10px] bg-surface-container border border-outline text-on-surface flex items-center justify-center hover:bg-surface-container-high transition-colors shrink-0"
           >
             <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
@@ -192,7 +202,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
             <button
               type="button"
               onClick={() => setPeriodMonth(shiftMonthKey(periodMonth, -1))}
-              aria-label="Previous month"
+              aria-label={t('header.prevMonth')}
               className="w-7 h-7 rounded-[8px] flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface transition-colors"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
@@ -205,7 +215,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
             <button
               type="button"
               onClick={() => setPeriodMonth(shiftMonthKey(periodMonth, 1))}
-              aria-label="Next month"
+              aria-label={t('header.nextMonth')}
               className="w-7 h-7 rounded-[8px] flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface transition-colors"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
@@ -214,28 +224,30 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
             </button>
           </div>
 
-          <form onSubmit={handleSearchSubmit} className="hidden md:flex items-center relative">
-            <span
-              className="material-symbols-outlined text-[17px] text-on-surface-variant absolute left-2.5 pointer-events-none"
-              aria-hidden="true"
-            >
-              search
-            </span>
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search transactions..."
-              aria-label="Search transactions"
-              className="h-9 w-48 lg:w-56 pl-8 pr-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface placeholder:text-on-surface-variant"
-            />
-          </form>
+          {!isAdminOnly ? (
+            <form onSubmit={handleSearchSubmit} className="hidden md:flex items-center relative">
+              <span
+                className="material-symbols-outlined text-[17px] text-on-surface-variant absolute left-2.5 pointer-events-none"
+                aria-hidden="true"
+              >
+                search
+              </span>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('header.searchTransactions')}
+                aria-label={t('header.searchTransactions')}
+                className="h-9 w-48 lg:w-56 pl-8 pr-3 rounded-[10px] border border-outline-strong bg-surface text-[13px] text-on-surface placeholder:text-on-surface-variant"
+              />
+            </form>
+          ) : null}
 
           <button
             type="button"
             onClick={() => void toggleTheme()}
-            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={theme === 'dark' ? t('header.lightMode') : t('header.darkMode')}
+            title={theme === 'dark' ? t('header.lightMode') : t('header.darkMode')}
             className="dtl-tap w-9 h-9 rounded-[10px] border border-outline bg-surface-container text-on-surface flex items-center justify-center hover:bg-surface-container-high transition-colors shrink-0"
           >
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
@@ -247,7 +259,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
             <button
               type="button"
               onClick={() => setNotifOpen((prev) => !prev)}
-              aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
+              aria-label={`${t('header.notifications')}${unreadCount > 0 ? `, ${unreadCount}` : ''}`}
               aria-expanded={notifOpen}
               className="dtl-tap w-9 h-9 rounded-[10px] border border-outline bg-surface-container text-on-surface flex items-center justify-center hover:bg-surface-container-high transition-colors relative shrink-0"
             >
@@ -264,25 +276,25 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
             {notifOpen ? (
               <div
                 role="region"
-                aria-label="Notifications"
+                aria-label={t('header.notifications')}
                 className="dtl-glass absolute right-0 mt-2 w-80 max-w-[90vw] rounded-[12px] border border-outline overflow-hidden z-40"
                 style={{ boxShadow: 'var(--dtl-shadow-overlay)' }}
               >
                 <div className="px-4 py-3 border-b border-outline flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-semibold text-on-surface">Notifications</span>
+                  <span className="text-[13px] font-semibold text-on-surface">{t('header.notifications')}</span>
                   <button
                     type="button"
                     disabled={markingRead || unreadCount === 0}
                     onClick={() => void handleMarkAllRead()}
                     className="text-[12px] font-semibold text-on-surface-variant hover:text-on-surface disabled:opacity-40"
                   >
-                    {markingRead ? 'Saving...' : 'Mark all read'}
+                    {markingRead ? t('common.saving') : t('header.markAllRead')}
                   </button>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-outline">
                   {notifications.length === 0 ? (
                     <div className="px-4 py-8 text-center text-[13px] text-on-surface-variant">
-                      No notifications yet.
+                      {t('header.noNotifications')}
                     </div>
                   ) : (
                     notifications.map((n) => (

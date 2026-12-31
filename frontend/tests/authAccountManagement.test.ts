@@ -8,8 +8,16 @@ import {
   validatePasswordRules,
 } from '../src/lib/auth/accountValidation';
 import { generateNumericOtp, hashOtpCode, verifyOtpHash } from '../src/lib/auth/otp';
+import { canAccessPath, getHomePathForRole } from '../src/lib/auth/roles';
+import {
+  assertWorkspaceMember,
+  createSession,
+  getSessionUserFromToken,
+  setActiveWorkspaceForToken,
+} from '../src/lib/auth/session';
 import { createIsolatedTestDb } from '../src/lib/db/client';
 import { ensureReferenceRates, seedWorkspaceStarters } from '../src/lib/db/seed';
+import { TRANSLATIONS, t } from '../src/lib/i18n/translations';
 
 test('Username @DTL.Id auto-suffix, phone +62, and password validation rules', () => {
   assert.equal(buildFullUsername('BudiOps'), 'BudiOps@DTL.Id');
@@ -124,4 +132,66 @@ test('Bare handle lookup resolves DUDUI to DUDUI@DTL.Id (case-insensitive)', asy
   assert.ok(row);
   assert.equal(row.username, 'DUDUI@DTL.Id');
   assert.equal(row.email, 'dudui@example.com');
+});
+
+test('Role portal routing and path access isolation', () => {
+  assert.equal(getHomePathForRole('admin'), '/maintenance');
+  assert.equal(getHomePathForRole('super_admin'), '/');
+
+  assert.equal(canAccessPath('admin', '/maintenance'), true);
+  assert.equal(canAccessPath('admin', '/maintenance/vehicles/1'), true);
+  assert.equal(canAccessPath('admin', '/settings'), true);
+  assert.equal(canAccessPath('admin', '/settings?tab=security'), true);
+  assert.equal(canAccessPath('admin', '/'), false);
+  assert.equal(canAccessPath('admin', '/wallets'), false);
+  assert.equal(canAccessPath('admin', '/transactions'), false);
+  assert.equal(canAccessPath('admin', '/reports'), false);
+
+  assert.equal(canAccessPath('super_admin', '/'), true);
+  assert.equal(canAccessPath('super_admin', '/wallets'), true);
+  assert.equal(canAccessPath('super_admin', '/maintenance'), true);
+  assert.equal(canAccessPath('super_admin', '/settings'), true);
+});
+
+test('Translations dictionary parity between en and id', () => {
+  const enKeys = Object.keys(TRANSLATIONS.en) as Array<keyof typeof TRANSLATIONS.en>;
+  const idKeys = Object.keys(TRANSLATIONS.id);
+
+  assert.ok(enKeys.length > 0);
+  for (const key of enKeys) {
+    assert.ok(idKeys.includes(key), `Missing Indonesian translation for key: ${key}`);
+    assert.ok(TRANSLATIONS.en[key].trim().length > 0, `Empty English translation for key: ${key}`);
+    assert.ok(TRANSLATIONS.id[key].trim().length > 0, `Empty Indonesian translation for key: ${key}`);
+  }
+  assert.equal(t('id', 'settings.changePasswordTitle'), 'Ganti Password');
+  assert.equal(t('en', 'settings.changePasswordTitle'), 'Change Password');
+});
+
+test('Super Admin has full access to all workspaces even without workspace_members rows', async () => {
+  const db = await createIsolatedTestDb(':memory:');
+  // Simulate legacy local DB where seeded Super Admin (id=1) had zero workspace_members entries.
+  await db.run('DELETE FROM workspace_members WHERE user_id = 1');
+
+  const sess = await createSession(1, undefined, db);
+  const sa = await getSessionUserFromToken(sess.token, db);
+  assert.ok(sa, 'Super Admin session must load');
+  assert.equal(sa.role, 'super_admin');
+  assert.ok(sa.activeWorkspaceId > 0, `Expected valid activeWorkspaceId, got ${sa.activeWorkspaceId}`);
+  assert.ok(sa.workspaces.length >= 4, `Expected all >=4 workspaces, got ${sa.workspaces.length}`);
+
+  for (const ws of sa.workspaces) {
+    const access = await assertWorkspaceMember(sa, ws.id, db);
+    assert.ok(access, `Super Admin must have access to workspace ${ws.id} (${ws.name})`);
+    assert.equal(access.workspaceId, ws.id);
+    assert.equal(access.role, 'super_admin');
+  }
+
+  // Fallback to first workspace if activeWorkspaceId is somehow 0.
+  const fallback = await assertWorkspaceMember({ ...sa, activeWorkspaceId: 0 }, null, db);
+  assert.ok(fallback && fallback.workspaceId > 0);
+  assert.equal(fallback.role, 'super_admin');
+
+  // Must be able to switch to a workspace it does not own (id=4, Nadia Personal).
+  const switched = await setActiveWorkspaceForToken(sess.token, 4, 1, db);
+  assert.equal(switched.ok, true, 'Super Admin must be able to switch to workspace 4');
 });

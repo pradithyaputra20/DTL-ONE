@@ -55,6 +55,7 @@ export interface SessionUser {
   defaultCurrency: string;
   timezone: string;
   dateFormat: string;
+  language: 'en' | 'id';
   theme: 'light' | 'dark';
   hideBalance: boolean;
   paydayDay: number;

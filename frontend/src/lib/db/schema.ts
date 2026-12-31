@@ -629,6 +629,10 @@ export async function initSchema(db: DbClient): Promise<void> {
   await ensureColumn('users', 'requested_role', 'TEXT');
   await ensureColumn('users', 'role_approval_status', "TEXT DEFAULT 'approved'");
   await ensureColumn('allowed_emails', 'invited_role', "TEXT DEFAULT 'admin'");
+  await ensureColumn('allowed_emails', 'workspace_id', 'INTEGER');
+  await ensureColumn('allowed_emails', 'auth_code', 'TEXT');
+  await ensureColumn('pending_registrations', 'auth_code', 'TEXT');
+  await ensureColumn('user_settings', 'language', "TEXT NOT NULL DEFAULT 'en'");
   await ensureColumn('wallets', 'icon', 'TEXT');
   await ensureColumn('spareparts', 'icon', 'TEXT');
   await ensureColumn('maintenance_transactions', 'supplier_name', 'TEXT');

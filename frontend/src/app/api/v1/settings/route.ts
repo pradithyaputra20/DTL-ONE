@@ -12,19 +12,23 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
 
   const db = await getDb();
-  const settingsRow = await db.get(`
-      SELECT default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at
-      FROM user_settings
-      WHERE user_id = ?
-    `, auth.user.id) as {
+  const settingsRow = await db.get<{
     default_currency: string;
     timezone: string;
     date_format: string;
+    language: string;
     theme: string;
     hide_balance: number;
     payday_day: number;
     updated_at: string;
-  } | undefined;
+  }>(
+    `
+      SELECT default_currency, timezone, date_format, language, theme, hide_balance, payday_day, updated_at
+      FROM user_settings
+      WHERE user_id = ?
+    `,
+    auth.user.id
+  );
 
   const settings = {
     name: auth.user.name,
@@ -33,27 +37,35 @@ export async function GET(req: NextRequest) {
     defaultCurrency: settingsRow?.default_currency ?? auth.user.defaultCurrency,
     timezone: settingsRow?.timezone ?? auth.user.timezone,
     dateFormat: settingsRow?.date_format ?? auth.user.dateFormat,
+    language: (settingsRow?.language === 'id' ? 'id' : 'en') as 'en' | 'id',
     theme: (settingsRow?.theme === 'dark' ? 'dark' : 'light') as 'light' | 'dark',
     hideBalance: Boolean(settingsRow?.hide_balance ?? auth.user.hideBalance),
     paydayDay: Number(settingsRow?.payday_day ?? auth.user.paydayDay),
     updatedAt: settingsRow?.updated_at ?? null,
   };
 
+  // Admin accounts must NOT receive financial exchange rates or allowlists.
+  if (auth.user.role === 'admin') {
+    return ok({ settings });
+  }
+
   const exchangeRates = await getExchangeRates(db);
 
   if (auth.user.role === 'super_admin') {
-    const allowedRows = await db.all(`
-        SELECT id, email, invitation_status, invited_by, expires_at, created_at
-        FROM allowed_emails
-        ORDER BY created_at DESC, id DESC
-      `) as Array<{
+    const allowedRows = await db.all<{
       id: number;
       email: string;
       invitation_status: string;
       invited_by: number | null;
       expires_at: string | null;
       created_at: string;
-    }>;
+    }>(
+      `
+        SELECT id, email, invitation_status, invited_by, expires_at, created_at
+        FROM allowed_emails
+        ORDER BY created_at DESC, id DESC
+      `
+    );
 
     const allowedEmails = allowedRows.map((r) => ({
       id: Number(r.id),
@@ -74,11 +86,14 @@ export async function PUT(req: NextRequest) {
   const auth = await requireAuth(req);
   if (auth.error) return auth.error;
 
+  const isAdminOnly = auth.user.role === 'admin';
+
   const body = (await req.json().catch(() => null)) as {
     name?: unknown;
     defaultCurrency?: unknown;
     timezone?: unknown;
     dateFormat?: unknown;
+    language?: unknown;
     theme?: unknown;
     hideBalance?: unknown;
     paydayDay?: unknown;
@@ -89,19 +104,27 @@ export async function PUT(req: NextRequest) {
   const db = await getDb();
   const now = new Date().toISOString();
 
-  await db.run(`
-    INSERT OR IGNORE INTO user_settings (user_id, default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at)
-    VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'light', 0, 25, ?)
-  `, auth.user.id, now);
+  await db.run(
+    `
+      INSERT OR IGNORE INTO user_settings (user_id, default_currency, timezone, date_format, language, theme, hide_balance, payday_day, updated_at)
+      VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'en', 'light', 0, 25, ?)
+    `,
+    auth.user.id,
+    now
+  );
 
-  const current = await db.get('SELECT default_currency, timezone, date_format, theme, hide_balance, payday_day FROM user_settings WHERE user_id = ?', auth.user.id) as {
+  const current = (await db.get<{
     default_currency: string;
     timezone: string;
     date_format: string;
+    language: string;
     theme: string;
     hide_balance: number;
     payday_day: number;
-  };
+  }>(
+    'SELECT default_currency, timezone, date_format, language, theme, hide_balance, payday_day FROM user_settings WHERE user_id = ?',
+    auth.user.id
+  ))!;
 
   let nextName: string | null = null;
   if (body.name !== undefined) {
@@ -113,7 +136,7 @@ export async function PUT(req: NextRequest) {
   }
 
   let nextCurrency = current.default_currency;
-  if (body.defaultCurrency !== undefined) {
+  if (!isAdminOnly && body.defaultCurrency !== undefined) {
     const code = typeof body.defaultCurrency === 'string' ? body.defaultCurrency.trim().toUpperCase() : '';
     if (!/^[A-Z]{3}$/.test(code)) {
       return fail('Default currency must be a 3-letter ISO code', 400);
@@ -139,7 +162,15 @@ export async function PUT(req: NextRequest) {
     nextDateFormat = fmt;
   }
 
-  let nextTheme = current.theme === 'dark' ? 'dark' : 'light';
+  let nextLanguage: 'en' | 'id' = current.language === 'id' ? 'id' : 'en';
+  if (body.language !== undefined) {
+    if (body.language !== 'en' && body.language !== 'id') {
+      return fail("Language must be 'en' or 'id'", 400);
+    }
+    nextLanguage = body.language;
+  }
+
+  let nextTheme: 'light' | 'dark' = current.theme === 'dark' ? 'dark' : 'light';
   if (body.theme !== undefined) {
     if (body.theme !== 'light' && body.theme !== 'dark') {
       return fail("Theme must be 'light' or 'dark'", 400);
@@ -147,12 +178,15 @@ export async function PUT(req: NextRequest) {
     nextTheme = body.theme;
   }
 
-  const nextHideBalance = body.hideBalance !== undefined
-    ? (body.hideBalance ? 1 : 0)
-    : Number(current.hide_balance);
+  const nextHideBalance =
+    !isAdminOnly && body.hideBalance !== undefined
+      ? body.hideBalance
+        ? 1
+        : 0
+      : Number(current.hide_balance);
 
   let nextPaydayDay = Number(current.payday_day);
-  if (body.paydayDay !== undefined) {
+  if (!isAdminOnly && body.paydayDay !== undefined) {
     const pd = Number(body.paydayDay);
     if (!Number.isInteger(pd) || pd < 1 || pd > 31) {
       return fail('Payday day must be an integer between 1 and 31', 400);
@@ -164,19 +198,23 @@ export async function PUT(req: NextRequest) {
     await db.run('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', nextName, now, auth.user.id);
   }
 
-  await db.run(`
-    UPDATE user_settings
-    SET default_currency = ?, timezone = ?, date_format = ?, theme = ?,
-        hide_balance = ?, payday_day = ?, updated_at = ?
-    WHERE user_id = ?
-  `, nextCurrency,
+  await db.run(
+    `
+      UPDATE user_settings
+      SET default_currency = ?, timezone = ?, date_format = ?, language = ?, theme = ?,
+          hide_balance = ?, payday_day = ?, updated_at = ?
+      WHERE user_id = ?
+    `,
+    nextCurrency,
     nextTimezone,
     nextDateFormat,
+    nextLanguage,
     nextTheme,
     nextHideBalance,
     nextPaydayDay,
     now,
-    auth.user.id);
+    auth.user.id
+  );
 
   const updatedUser = await loadUserWithWorkspaces(auth.user.id, auth.workspaceId, db);
   if (!updatedUser) {
@@ -191,6 +229,9 @@ export const PATCH = PUT;
 export async function POST(req: NextRequest) {
   const auth = await requireAuth(req);
   if (auth.error) return auth.error;
+  if (auth.user.role !== 'super_admin') {
+    return fail('Super admin permission required', 403);
+  }
 
   const body = (await req.json().catch(() => null)) as {
     action?: unknown;
@@ -208,10 +249,6 @@ export async function POST(req: NextRequest) {
   const now = new Date().toISOString();
 
   if (action === 'add_allowed_email') {
-    if (auth.user.role !== 'super_admin') {
-      return fail('Super admin permission required', 403);
-    }
-
     const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return fail('Please provide a valid email address', 400);
@@ -226,10 +263,16 @@ export async function POST(req: NextRequest) {
       ? body.expiresAt.trim()
       : null;
 
-    const res = await db.run(`
+    const res = await db.run(
+      `
         INSERT INTO allowed_emails (email, invitation_status, invited_by, expires_at, created_at)
         VALUES (?, 'invited', ?, ?, ?)
-      `, email, auth.user.id, expiresAt, now);
+      `,
+      email,
+      auth.user.id,
+      expiresAt,
+      now
+    );
 
     return ok(
       {
@@ -268,7 +311,10 @@ export async function POST(req: NextRequest) {
     }
 
     const rateMicros = Math.round(rate * 1_000_000);
-    const prev = await db.get('SELECT id, rate_micros FROM exchange_rates WHERE pair = ?', pair) as { id: number; rate_micros: number } | undefined;
+    const prev = await db.get<{ id: number; rate_micros: number }>(
+      'SELECT id, rate_micros FROM exchange_rates WHERE pair = ?',
+      pair
+    );
 
     let changePercent = 0;
     if (body?.changePercent !== undefined && Number.isFinite(Number(body.changePercent))) {
@@ -278,16 +324,30 @@ export async function POST(req: NextRequest) {
     }
 
     if (prev) {
-      await db.run(`
-        UPDATE exchange_rates
-        SET rate_micros = ?, change_percent = ?, updated_at = ?
-        WHERE pair = ?
-      `, rateMicros, changePercent, now, pair);
+      await db.run(
+        `
+          UPDATE exchange_rates
+          SET rate_micros = ?, change_percent = ?, updated_at = ?
+          WHERE pair = ?
+        `,
+        rateMicros,
+        changePercent,
+        now,
+        pair
+      );
     } else {
-      await db.run(`
-        INSERT INTO exchange_rates (pair, base_currency, quote_currency, rate_micros, change_percent, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `, pair, baseCurrency, quoteCurrency, rateMicros, changePercent, now);
+      await db.run(
+        `
+          INSERT INTO exchange_rates (pair, base_currency, quote_currency, rate_micros, change_percent, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        pair,
+        baseCurrency,
+        quoteCurrency,
+        rateMicros,
+        changePercent,
+        now
+      );
     }
 
     return ok(

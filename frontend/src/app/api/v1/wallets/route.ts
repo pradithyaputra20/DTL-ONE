@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { toMinor } from '@/lib/finance/money';
 import { listWallets } from '@/lib/finance/reports';
@@ -25,7 +25,7 @@ const VALID_WALLET_TYPES: WalletType[] = [
 ];
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const db = await getDb();
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   try {

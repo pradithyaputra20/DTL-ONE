@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireAuth, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { seedWorkspaceStarters } from '@/lib/db/seed';
 import type { UserRole, WorkspaceSummary, WorkspaceType } from '@/types/finance';
@@ -15,16 +15,27 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
 
   const db = await getDb();
-  const rows = await db.all<Record<string, unknown>>(
-    `
-      SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, m.role
-      FROM workspaces w
-      JOIN workspace_members m ON m.workspace_id = w.id
-      WHERE m.user_id = ? AND m.status = 'active'
-      ORDER BY w.id ASC
-    `,
-    auth.user.id
-  );
+  const rows =
+    auth.user.role === 'super_admin'
+      ? await db.all<Record<string, unknown>>(
+          `
+            SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, COALESCE(m.role, 'super_admin') AS role
+            FROM workspaces w
+            LEFT JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = ? AND m.status = 'active'
+            ORDER BY w.id ASC
+          `,
+          auth.user.id
+        )
+      : await db.all<Record<string, unknown>>(
+          `
+            SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, m.role
+            FROM workspaces w
+            JOIN workspace_members m ON m.workspace_id = w.id
+            WHERE m.user_id = ? AND m.status = 'active'
+            ORDER BY w.id ASC
+          `,
+          auth.user.id
+        );
 
   const workspaces: WorkspaceSummary[] = rows.map((w) => ({
     id: Number(w.id),
@@ -39,7 +50,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   try {

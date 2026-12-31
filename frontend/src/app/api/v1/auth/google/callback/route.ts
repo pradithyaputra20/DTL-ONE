@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { hashPassword } from '@/lib/auth/password';
-import { cookieOptions, createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
+import { getHomePathForRole } from '@/lib/auth/roles';
+import { cookieOptions, createSession, loadUserWithWorkspaces, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import { getDb } from '@/lib/db/client';
 import { seedWorkspaceStarters } from '@/lib/db/seed';
 
@@ -166,7 +167,9 @@ export async function GET(req: NextRequest) {
     }
 
     const { token, expiresAt } = await createSession(userId, undefined, db, { rememberMe: true });
-    const response = NextResponse.redirect(new URL('/', req.url));
+    const sessionUser = await loadUserWithWorkspaces(userId, null, db);
+    const redirectPath = getHomePathForRole(sessionUser?.role);
+    const response = NextResponse.redirect(new URL(redirectPath, req.url));
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOptions(expiresAt));
     response.cookies.set('dtl_google_oauth_state', '', { path: '/', maxAge: 0 });
     return response;

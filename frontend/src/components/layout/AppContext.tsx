@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext } from 'react';
+import type { AppLanguage, TranslationKey } from '@/lib/i18n/translations';
 import type { ExchangeRateRecord, NotificationRecord, SessionUser } from '@/types/finance';
 
 export interface ToastItem {
@@ -29,6 +30,9 @@ export interface AppContextValue {
   setPeriodMonth: (month: string) => void;
   hideBalance: boolean;
   toggleHideBalance: () => Promise<void>;
+  language: AppLanguage;
+  setLanguage: (lang: AppLanguage) => Promise<void>;
+  t: (key: TranslationKey) => string;
   theme: 'light' | 'dark';
   toggleTheme: () => Promise<void>;
   sidebarBalanceMinor: number;

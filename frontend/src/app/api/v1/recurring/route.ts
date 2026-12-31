@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth, resolveMinorAmount } from '@/lib/api/http';
+import { fail, ok, requireSuperAdmin, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { todayJakartaISO } from '@/lib/finance/money';
 import type { InstallmentRecord, RecurringRecord } from '@/types/finance';
@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const db = await getDb();
@@ -106,7 +106,7 @@ interface CreateRecurringBody {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CreateRecurringBody | null;

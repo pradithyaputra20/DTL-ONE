@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireSuperAdmin } from '@/lib/api/http';
 import { reconcileWalletBalance } from '@/lib/finance/ledger';
 
 export const runtime = 'nodejs';
@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;

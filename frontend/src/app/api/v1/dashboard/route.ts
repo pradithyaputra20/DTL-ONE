@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { ok, requireAuth } from '@/lib/api/http';
+import { ok, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { todayJakartaISO } from '@/lib/finance/money';
 import {
@@ -15,7 +15,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const rawMonth = req.nextUrl.searchParams.get('month') ?? '';

@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import type { CategoryRecord } from '@/types/finance';
 
@@ -27,7 +27,7 @@ function mapCategory(row: Record<string, unknown>): CategoryRecord {
 }
 
 export async function PUT(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
@@ -112,7 +112,7 @@ export async function PUT(req: NextRequest, context: RouteContext) {
 export const PATCH = PUT;
 
 export async function DELETE(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;

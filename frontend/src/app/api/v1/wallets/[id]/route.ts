@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { toMinor } from '@/lib/finance/money';
 import { listWallets } from '@/lib/finance/reports';
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
@@ -101,7 +101,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
 }
 
 export async function PUT(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;
@@ -280,7 +280,7 @@ export async function PUT(req: NextRequest, context: RouteContext) {
 export const PATCH = PUT;
 
 export async function DELETE(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/api/http';
 import { OTP_MAX_ATTEMPTS, verifyOtpHash } from '@/lib/auth/otp';
+import { getHomePathForRole } from '@/lib/auth/roles';
 import {
   cookieOptions,
   createSession,
@@ -23,6 +24,7 @@ interface PendingRow {
   phone: string;
   password_hash: string;
   requested_role: string;
+  auth_code: string | null;
   otp_hash: string;
   otp_expires_at: string;
   attempts: number;
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest) {
     const pending = await db.get<PendingRow>(
       `
         SELECT id, email, username, first_name, last_name, phone, password_hash,
-               requested_role, otp_hash, otp_expires_at, attempts
+               requested_role, auth_code, otp_hash, otp_expires_at, attempts
         FROM pending_registrations
         WHERE LOWER(email) = ?
       `,
@@ -99,7 +101,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Re-check uniqueness before creating the real verified account.
     const dupEmail = await db.get('SELECT id FROM users WHERE LOWER(email) = ?', email);
     if (dupEmail) {
       await db.run('DELETE FROM pending_registrations WHERE id = ?', pending.id);
@@ -118,25 +119,76 @@ export async function POST(req: NextRequest) {
     const requestedRole = pending.requested_role === 'super_admin' ? 'super_admin' : 'admin';
 
     const { userId, workspaceId, assignedRole, roleApprovalStatus } = await db.transaction(async (tx) => {
-      const allowRow = await tx.get<{
+      const superAdminCountRow = await tx.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'super_admin' AND status = 'active'"
+      );
+      const superAdminCount = Number(superAdminCountRow?.cnt ?? 0);
+
+      // Match active allowlist invite by email first, or by Super Admin Authorization Code.
+      const inviteByEmail = await tx.get<{
         id: number;
         invitation_status: string;
         invited_role: string | null;
+        workspace_id: number | null;
         expires_at: string | null;
       }>(
-        'SELECT id, invitation_status, invited_role, expires_at FROM allowed_emails WHERE LOWER(email) = ?',
+        'SELECT id, invitation_status, invited_role, workspace_id, expires_at FROM allowed_emails WHERE LOWER(email) = ?',
         email
       );
 
-      // Server-side role security: browser role card NEVER directly grants super_admin.
-      const preAuthorizedSuperAdmin =
-        allowRow?.invitation_status === 'invited' &&
-        allowRow?.invited_role === 'super_admin' &&
-        (!allowRow.expires_at || new Date(allowRow.expires_at).getTime() > Date.now());
+      let matchedInvite =
+        inviteByEmail &&
+        inviteByEmail.invitation_status === 'invited' &&
+        (!inviteByEmail.expires_at || new Date(inviteByEmail.expires_at).getTime() > Date.now())
+          ? inviteByEmail
+          : undefined;
 
-      const finalRole = preAuthorizedSuperAdmin ? 'super_admin' : 'admin';
-      const approvalStatus =
-        requestedRole === 'super_admin' && !preAuthorizedSuperAdmin ? 'pending' : 'approved';
+      if (!matchedInvite && pending.auth_code) {
+        const inviteByCode = await tx.get<{
+          id: number;
+          invitation_status: string;
+          invited_role: string | null;
+          workspace_id: number | null;
+          expires_at: string | null;
+        }>(
+          "SELECT id, invitation_status, invited_role, workspace_id, expires_at FROM allowed_emails WHERE UPPER(auth_code) = ? AND invitation_status = 'invited'",
+          pending.auth_code.trim().toUpperCase()
+        );
+        if (inviteByCode && (!inviteByCode.expires_at || new Date(inviteByCode.expires_at).getTime() > Date.now())) {
+          matchedInvite = inviteByCode;
+        }
+      }
+
+      const primarySaWs =
+        (await tx.get<{ id: number }>(
+          `
+            SELECT w.id
+            FROM workspaces w
+            JOIN users u ON u.id = w.owner_user_id
+            WHERE u.role = 'super_admin' AND u.status = 'active'
+            ORDER BY w.id ASC
+            LIMIT 1
+          `
+        )) ?? (await tx.get<{ id: number }>('SELECT id FROM workspaces ORDER BY id ASC LIMIT 1'));
+
+      let finalRole: 'super_admin' | 'admin' = 'admin';
+      let approvalStatus: 'approved' | 'pending' = 'pending';
+
+      if (requestedRole === 'super_admin') {
+        const bootstrapFirstSuperAdmin = superAdminCount === 0;
+        const preAuthorizedSuperAdmin = matchedInvite?.invited_role === 'super_admin';
+        if (bootstrapFirstSuperAdmin || preAuthorizedSuperAdmin) {
+          finalRole = 'super_admin';
+          approvalStatus = 'approved';
+        } else {
+          finalRole = 'admin';
+          approvalStatus = 'pending';
+        }
+      } else {
+        // Admin (Maintenance-only) requires Super Admin authorization (invite or authCode) before first login.
+        finalRole = 'admin';
+        approvalStatus = matchedInvite ? 'approved' : 'pending';
+      }
 
       const userRes = await tx.run(
         `
@@ -160,7 +212,7 @@ export async function POST(req: NextRequest) {
         requestedRole,
         approvalStatus,
         now,
-        now,
+        approvalStatus === 'approved' ? now : null,
         now,
         now
       );
@@ -168,67 +220,124 @@ export async function POST(req: NextRequest) {
 
       await tx.run(
         `
-          INSERT INTO user_settings (user_id, default_currency, timezone, date_format, theme, hide_balance, payday_day, updated_at)
-          VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'light', 0, 25, ?)
+          INSERT INTO user_settings (user_id, default_currency, timezone, date_format, language, theme, hide_balance, payday_day, updated_at)
+          VALUES (?, 'IDR', 'Asia/Jakarta', 'DD/MM/YYYY', 'en', 'light', 0, 25, ?)
         `,
         newUserId,
         now
       );
 
-      const wsRes = await tx.run(
-        `
-          INSERT INTO workspaces (public_id, name, type, owner_user_id, default_currency, created_at, updated_at)
-          VALUES (?, 'Personal', 'personal', ?, 'IDR', ?, ?)
-        `,
-        randomUUID(),
-        newUserId,
-        now,
-        now
-      );
-      const newWsId = Number(wsRes.lastInsertRowid);
+      let targetWsId: number | null = null;
+      if (finalRole === 'super_admin') {
+        const wsRes = await tx.run(
+          `
+            INSERT INTO workspaces (public_id, name, type, owner_user_id, default_currency, created_at, updated_at)
+            VALUES (?, 'Personal', 'personal', ?, 'IDR', ?, ?)
+          `,
+          randomUUID(),
+          newUserId,
+          now,
+          now
+        );
+        targetWsId = Number(wsRes.lastInsertRowid);
+        await tx.run(
+          `
+            INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at)
+            VALUES (?, ?, 'workspace_owner', 'active', ?)
+          `,
+          targetWsId,
+          newUserId,
+          now
+        );
+        await seedWorkspaceStarters(tx, targetWsId, 'IDR', true);
+      } else {
+        // Admin shares the Super Admin workspace so Maintenance Center data is live and shared!
+        const sharedWsId = matchedInvite?.workspace_id ?? primarySaWs?.id ?? null;
+        if (sharedWsId) {
+          targetWsId = Number(sharedWsId);
+          await tx.run(
+            `
+              INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, status, joined_at)
+              VALUES (?, ?, 'admin', 'active', ?)
+            `,
+            targetWsId,
+            newUserId,
+            now
+          );
+        } else if (approvalStatus === 'approved') {
+          const wsRes = await tx.run(
+            `
+              INSERT INTO workspaces (public_id, name, type, owner_user_id, default_currency, created_at, updated_at)
+              VALUES (?, 'Maintenance Center', 'business', ?, 'IDR', ?, ?)
+            `,
+            randomUUID(),
+            newUserId,
+            now,
+            now
+          );
+          targetWsId = Number(wsRes.lastInsertRowid);
+          await tx.run(
+            `
+              INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at)
+              VALUES (?, ?, 'admin', 'active', ?)
+            `,
+            targetWsId,
+            newUserId,
+            now
+          );
+          await seedWorkspaceStarters(tx, targetWsId, 'IDR', false);
+        }
+      }
 
-      await tx.run(
-        `
-          INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at)
-          VALUES (?, ?, 'workspace_owner', 'active', ?)
-        `,
-        newWsId,
-        newUserId,
-        now
-      );
-
-      // Seed starter Cash wallet, Finance categories, and 8 Maintenance Center categories.
-      await seedWorkspaceStarters(tx, newWsId, 'IDR', true);
-
-      if (allowRow) {
-        await tx.run("UPDATE allowed_emails SET invitation_status = 'registered' WHERE id = ?", Number(allowRow.id));
+      if (matchedInvite) {
+        await tx.run("UPDATE allowed_emails SET invitation_status = 'registered' WHERE id = ?", Number(matchedInvite.id));
       }
 
       await tx.run('DELETE FROM pending_registrations WHERE id = ?', pending.id);
 
       return {
         userId: newUserId,
-        workspaceId: newWsId,
+        workspaceId: targetWsId,
         assignedRole: finalRole,
         roleApprovalStatus: approvalStatus,
       };
     });
 
-    const { token, expiresAt } = await createSession(userId, workspaceId, db, { rememberMe: true });
+    // Unapproved Admin or pending Super Admin request: do NOT issue a session cookie yet!
+    if (roleApprovalStatus !== 'approved') {
+      return ok(
+        {
+          pendingSuperAdminApproval: true,
+          email,
+          username: pending.username,
+          role: assignedRole,
+          requestedRole,
+          roleApprovalStatus,
+        },
+        requestedRole === 'super_admin'
+          ? 'Email verified. Your Super Admin request is awaiting approval by an existing Super Admin before you can sign in.'
+          : 'Email verified. Your Admin account is awaiting Super Admin authorization before you can sign in to the Maintenance Portal.',
+        201
+      );
+    }
+
+    const { token, expiresAt } = await createSession(userId, workspaceId ?? undefined, db, { rememberMe: true });
     const sessionUser = await loadUserWithWorkspaces(userId, workspaceId, db);
     if (!sessionUser) {
       return fail('Account created, but failed to load profile. Please sign in.', 500);
     }
 
+    const redirectTo = getHomePathForRole(assignedRole);
     const response = ok(
       {
         user: sessionUser,
         role: assignedRole,
         roleApprovalStatus,
+        redirectTo,
       },
-      roleApprovalStatus === 'pending'
-        ? 'Email verified and account created. Your Super Admin request is pending approval.'
-        : 'Email verified and account created successfully!',
+      assignedRole === 'super_admin'
+        ? 'Email verified and Super Admin account created!'
+        : 'Email verified! Redirecting to the Maintenance Center portal.',
       201
     );
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOptions(expiresAt));

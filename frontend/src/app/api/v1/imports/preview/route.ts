@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { parseCsvText, parseXlsxBuffer, previewImportRows } from '@/lib/finance/exportImport';
 
@@ -54,7 +54,7 @@ function mapRawRow(row: string[], mapping: ColumnMapping) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const db = await getDb();

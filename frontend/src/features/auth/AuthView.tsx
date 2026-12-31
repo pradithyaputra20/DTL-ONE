@@ -47,9 +47,10 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
   const [phone, setPhone] = useState('');
   const [accountName, setAccountName] = useState('');
   const [selectedRole, setSelectedRole] = useState<'admin' | 'super_admin'>('admin');
+  const [authCode, setAuthCode] = useState('');
 
   // Signup 6-digit OTP verification (Step 2)
-  const [signupStep, setSignupStep] = useState<'form' | 'otp'>('form');
+  const [signupStep, setSignupStep] = useState<'form' | 'otp' | 'pending_approval'>('form');
   const [pendingEmail, setPendingEmail] = useState('');
   const [pendingUsername, setPendingUsername] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -101,7 +102,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
     }
 
     setSubmitting(true);
-    const res = await apiFetch<{ user?: { id: number } }>('/api/v1/auth/login', {
+    const res = await apiFetch<{ id: number; redirectTo?: string }>('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({
         identifier: identifier.trim(),
@@ -120,7 +121,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
     }
 
     // Full navigation ensures HttpOnly session cookie is sent to SSR immediately.
-    window.location.assign('/');
+    window.location.assign(res.data?.redirectTo || '/');
   };
 
   const handleSendOtp = async () => {
@@ -164,6 +165,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
         accountName: normalizeAccountHandle(accountName),
         password,
         role: selectedRole,
+        ...(selectedRole === 'admin' && authCode.trim() ? { authCode: authCode.trim().toUpperCase() } : {}),
       }),
     });
     setSubmitting(false);
@@ -193,9 +195,11 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
 
     setSubmitting(true);
     const res = await apiFetch<{
-      user: { id: number };
+      user?: { id: number };
       role: string;
       roleApprovalStatus: string;
+      pendingSuperAdminApproval?: boolean;
+      redirectTo?: string;
     }>('/api/v1/auth/register/verify-otp', {
       method: 'POST',
       body: JSON.stringify({
@@ -211,8 +215,17 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
       return;
     }
 
-    // Account is now created and session cookie is set — enter dashboard immediately.
-    window.location.assign('/');
+    if (res.data?.pendingSuperAdminApproval) {
+      setNotice(
+        res.message ||
+          'Your email is verified. A Super Admin must authorize your account before your first sign-in.'
+      );
+      setSignupStep('pending_approval');
+      return;
+    }
+
+    // Account is now created and session cookie is set — route to role portal immediately.
+    window.location.assign(res.data?.redirectTo || '/');
   };
 
   const handleResendOtp = async () => {
@@ -349,21 +362,25 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
       </section>
 
       <section className="lg:col-span-7 flex items-center justify-center p-6 sm:p-10 bg-surface overflow-y-auto">
-        <div className={`w-full ${isLogin || signupStep === 'otp' ? 'max-w-md' : 'max-w-xl'} flex flex-col gap-5`}>
+        <div className={`w-full ${isLogin || signupStep !== 'form' ? 'max-w-md' : 'max-w-xl'} flex flex-col gap-5`}>
           <div className="flex flex-col gap-1.5">
             <h2 className="font-display text-[26px] font-bold tracking-tight text-on-surface">
               {isLogin
                 ? 'Sign in to DTL ONE'
-                : signupStep === 'otp'
-                  ? 'Verify your email'
-                  : 'Create your DTL ONE account'}
+                : signupStep === 'pending_approval'
+                  ? 'Awaiting Super Admin approval'
+                  : signupStep === 'otp'
+                    ? 'Verify your email'
+                    : 'Create your DTL ONE account'}
             </h2>
             <p className="text-[14px] text-on-surface-variant">
               {isLogin
                 ? 'Enter your email or @DTL.Id username to access your workspaces.'
-                : signupStep === 'otp'
-                  ? `Enter the 6-digit verification code sent to ${pendingEmail}. Your account is created only after verification.`
-                  : 'Complete the details below. We will send a 6-digit numeric code to verify your email before creating your account.'}
+                : signupStep === 'pending_approval'
+                  ? `Email verified for ${pendingUsername}. Once authorized by Super Admin, you can sign in to your portal.`
+                  : signupStep === 'otp'
+                    ? `Enter the 6-digit verification code sent to ${pendingEmail}. Your account is created only after verification.`
+                    : 'Complete the details below. We will send a 6-digit numeric code to verify your email before creating your account.'}
             </p>
           </div>
 
@@ -420,6 +437,30 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
             </div>
           ) : null}
 
+          {signupStep === 'pending_approval' ? (
+            <div className="rounded-[12px] bg-surface-container border border-outline p-5 flex flex-col gap-4">
+              <div className="flex items-start gap-3">
+                <span className="material-symbols-outlined text-warning text-[24px] shrink-0" aria-hidden="true">
+                  admin_panel_settings
+                </span>
+                <div className="space-y-1 text-[13px] text-on-surface">
+                  <p className="font-semibold">Super Admin authorization required</p>
+                  <p className="text-on-surface-variant leading-relaxed">
+                    Your account (<strong className="font-mono text-on-surface">{pendingUsername}</strong>) is verified and listed under the Super Admin approvals panel. After approval, sign in to access your portal.
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/login"
+                className="h-11 rounded-[10px] bg-primary text-on-primary text-[14px] font-semibold hover:brightness-95 transition-all inline-flex items-center justify-center gap-2"
+              >
+                <span>Back to Sign In</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  arrow_forward
+                </span>
+              </Link>
+            </div>
+          ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4" noValidate>
             {isLogin ? (
               <div className="flex flex-col gap-1.5">
@@ -704,7 +745,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
                       />
                     </div>
                     <p className="text-[12px] text-on-surface-variant leading-snug">
-                      Manage users, role permissions, and full system oversight across modules.
+                      Full access across Finance &amp; Maintenance Center, plus Admin authorization &amp; approvals.
                     </p>
                   </button>
 
@@ -734,15 +775,32 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
                       />
                     </div>
                     <p className="text-[12px] text-on-surface-variant leading-snug">
-                      Operational access to assigned finance and Maintenance Center modules.
+                      Maintenance Center only (Stock, History, Reports, Vehicles). Requires Super Admin authorization.
                     </p>
                   </button>
                 </div>
-                {selectedRole === 'super_admin' ? (
+                {selectedRole === 'admin' ? (
+                  <div className="flex flex-col gap-1.5 pt-1">
+                    <label htmlFor="reg-auth-code" className="text-[12px] font-medium text-on-surface">
+                      Super Admin Authorization Code (optional)
+                    </label>
+                    <input
+                      id="reg-auth-code"
+                      type="text"
+                      value={authCode}
+                      onChange={(e) => setAuthCode(e.target.value.toUpperCase())}
+                      placeholder="DTL-XXXX-XXXX"
+                      className="h-10 px-3.5 rounded-[10px] border border-outline-strong bg-surface text-[13px] font-mono text-on-surface placeholder:text-on-surface-variant"
+                    />
+                    <p className="text-[12px] text-on-surface-variant leading-snug">
+                      Enter a code from Super Admin for instant Maintenance Portal access, or leave blank to wait for Super Admin approval after OTP verification.
+                    </p>
+                  </div>
+                ) : (
                   <p className="text-[12px] text-warning leading-snug">
-                    Security note: selecting Super Admin creates a pending request. Elevated access is granted only via pre-authorized invite or approval by an existing Super Admin.
+                    Security note: the first Super Admin is activated automatically; additional Super Admin requests require invite code or approval from an existing Super Admin.
                   </p>
-                ) : null}
+                )}
               </div>
             ) : isLogin ? (
               <label className="inline-flex items-center gap-2 text-[13px] text-on-surface-variant select-none">
@@ -779,6 +837,7 @@ export function AuthView({ mode }: { mode: 'login' | 'register' }) {
               </span>
             </button>
           </form>
+          )}
 
           {isLogin || signupStep === 'form' ? (
             <>

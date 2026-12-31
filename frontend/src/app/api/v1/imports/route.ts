@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, requireAuth } from '@/lib/api/http';
+import { fail, ok, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { commitImportRows, previewImportRows, type ImportRowPreview } from '@/lib/finance/exportImport';
 
@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const db = await getDb();
@@ -67,7 +67,7 @@ interface CommitImportBody {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const body = (await req.json().catch(() => null)) as CommitImportBody | null;

@@ -24,6 +24,22 @@ export async function GET(req: NextRequest) {
   const monthEnd = `${rawMonth}-${String(daysInMonth).padStart(2, '0')}`;
 
   const db = await getDb();
+  const vehicleEvents = await getVehicleCalendarEvents(db, auth.workspaceId, monthStart, monthEnd);
+
+  // Admin accounts have Maintenance Center access only — return ZERO financial data.
+  if (auth.user.role === 'admin') {
+    return ok({
+      month: rawMonth,
+      daysInMonth,
+      monthIncomeMinor: 0,
+      monthExpenseMinor: 0,
+      noSpendDays: 0,
+      daily: [],
+      recurringBills: [],
+      debtDueDates: [],
+      vehicleEvents,
+    });
+  }
 
   const dailyRows = await db.all(`
       SELECT
@@ -104,7 +120,6 @@ export async function GET(req: NextRequest) {
 
   const monthIncomeMinor = daily.reduce((acc, d) => acc + d.incomeMinor, 0);
   const monthExpenseMinor = daily.reduce((acc, d) => acc + d.expenseMinor, 0);
-  const vehicleEvents = await getVehicleCalendarEvents(db, auth.workspaceId, monthStart, monthEnd);
 
   return ok({
     month: rawMonth,

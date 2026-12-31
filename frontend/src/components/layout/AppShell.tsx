@@ -1,12 +1,15 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { AppContext, type DrawerPrefill, type ToastItem } from '@/components/layout/AppContext';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { AppSidebar } from '@/components/layout/AppSidebar';
 import { PwaRegister } from '@/components/layout/PwaRegister';
 import { TransactionDrawer } from '@/components/transactions/TransactionDrawer';
 import { apiFetch } from '@/lib/api/client';
+import { canAccessPath, getHomePathForRole, isAdminOnlyRole } from '@/lib/auth/roles';
+import { t as translateKey, type AppLanguage, type TranslationKey } from '@/lib/i18n/translations';
 import type { ExchangeRateRecord, NotificationRecord, SessionUser } from '@/types/finance';
 
 function currentJakartaMonthKey(): string {
@@ -40,10 +43,13 @@ export function AppShell({
   initialUser: SessionUser;
   children: React.ReactNode;
 }) {
+  const pathname = usePathname();
+  const router = useRouter();
   const [user, setUser] = useState<SessionUser>(initialUser);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<number>(initialUser.activeWorkspaceId);
   const [periodMonth, setPeriodMonth] = useState<string>(() => currentJakartaMonthKey());
   const [hideBalance, setHideBalance] = useState<boolean>(initialUser.hideBalance);
+  const [language, setLanguageState] = useState<AppLanguage>(initialUser.language === 'id' ? 'id' : 'en');
   const [theme, setTheme] = useState<'light' | 'dark'>(initialUser.theme);
   const [sidebarBalanceMinor, setSidebarBalanceMinor] = useState<number>(0);
   const [streakDays, setStreakDays] = useState<number>(0);
@@ -57,15 +63,30 @@ export function AppShell({
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
 
+  const isAdminOnly = isAdminOnlyRole(user.role);
+
+  // Client-side defense-in-depth RBAC guard (mirrors server layout guard).
   useEffect(() => {
-    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('dtl-one-theme') : null;
-    if (saved === 'dark' || saved === 'light') {
-      setTheme(saved);
-      document.documentElement.classList.toggle('dark', saved === 'dark');
+    if (!canAccessPath(user.role, pathname)) {
+      router.replace(getHomePathForRole(user.role));
+    }
+  }, [user.role, pathname, router]);
+
+  useEffect(() => {
+    const savedTheme = typeof window !== 'undefined' ? window.localStorage.getItem('dtl-one-theme') : null;
+    if (savedTheme === 'dark' || savedTheme === 'light') {
+      setTheme(savedTheme);
+      document.documentElement.classList.toggle('dark', savedTheme === 'dark');
     } else {
       document.documentElement.classList.toggle('dark', initialUser.theme === 'dark');
     }
-  }, [initialUser.theme]);
+
+    const initialLang: AppLanguage = initialUser.language === 'id' ? 'id' : 'en';
+    setLanguageState(initialLang);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = initialLang;
+    }
+  }, [initialUser.theme, initialUser.language]);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     toastSeq.current += 1;
@@ -81,6 +102,22 @@ export function AppShell({
   }, []);
 
   const refreshShell = useCallback(async () => {
+    // Admin accounts must NEVER fetch financial dashboard balances or FX quotes.
+    if (isAdminOnly) {
+      const notifRes = await apiFetch<NotificationRecord[] | { notifications?: NotificationRecord[]; items?: NotificationRecord[] }>(
+        '/api/v1/notifications'
+      );
+      if (notifRes.success && notifRes.data) {
+        if (Array.isArray(notifRes.data)) setNotifications(notifRes.data);
+        else if (Array.isArray(notifRes.data.notifications)) setNotifications(notifRes.data.notifications);
+        else if (Array.isArray(notifRes.data.items)) setNotifications(notifRes.data.items);
+      }
+      setSidebarBalanceMinor(0);
+      setExchangeRates([]);
+      setStreakDays(0);
+      return;
+    }
+
     const [dashRes, notifRes] = await Promise.all([
       apiFetch<DashboardShellData>(`/api/v1/dashboard?month=${encodeURIComponent(periodMonth)}`),
       apiFetch<NotificationRecord[] | { notifications?: NotificationRecord[]; items?: NotificationRecord[] }>('/api/v1/notifications'),
@@ -110,7 +147,7 @@ export function AppShell({
         setNotifications(notifRes.data.items);
       }
     }
-  }, [periodMonth]);
+  }, [isAdminOnly, periodMonth]);
 
   useEffect(() => {
     void refreshShell();
@@ -120,19 +157,34 @@ export function AppShell({
     setDataVersion((v) => v + 1);
   }, []);
 
+  const t = useCallback((key: TranslationKey) => translateKey(language, key), [language]);
+
+  const setLanguage = useCallback(async (next: AppLanguage) => {
+    setLanguageState(next);
+    setUser((prev) => ({ ...prev, language: next }));
+    if (typeof window !== 'undefined') {
+      document.documentElement.lang = next;
+      window.localStorage.setItem('dtl-one-lang', next);
+    }
+    const res = await apiFetch<SessionUser>('/api/v1/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ language: next }),
+    });
+    if (res.success && res.data) {
+      setUser(res.data);
+    }
+  }, []);
+
   const toggleHideBalance = useCallback(async () => {
+    if (isAdminOnly) return;
     const next = !hideBalance;
     setHideBalance(next);
     setUser((prev) => ({ ...prev, hideBalance: next }));
-    const res = await apiFetch('/api/v1/settings', {
+    await apiFetch('/api/v1/settings', {
       method: 'PUT',
       body: JSON.stringify({ hideBalance: next }),
     });
-    if (!res.success) {
-      // Fall back quietly for local UI state if settings endpoint rejects
-      return;
-    }
-  }, [hideBalance]);
+  }, [isAdminOnly, hideBalance]);
 
   const toggleTheme = useCallback(async () => {
     const next: 'light' | 'dark' = theme === 'dark' ? 'light' : 'dark';
@@ -168,10 +220,14 @@ export function AppShell({
     [activeWorkspaceId, bumpDataVersion, notify]
   );
 
-  const openTransactionDrawer = useCallback((prefill?: DrawerPrefill) => {
-    setDrawerPrefill(prefill);
-    setDrawerOpen(true);
-  }, []);
+  const openTransactionDrawer = useCallback(
+    (prefill?: DrawerPrefill) => {
+      if (isAdminOnly) return;
+      setDrawerPrefill(prefill);
+      setDrawerOpen(true);
+    },
+    [isAdminOnly]
+  );
 
   const closeTransactionDrawer = useCallback(() => {
     setDrawerOpen(false);
@@ -187,6 +243,9 @@ export function AppShell({
       setPeriodMonth,
       hideBalance,
       toggleHideBalance,
+      language,
+      setLanguage,
+      t,
       theme,
       toggleTheme,
       sidebarBalanceMinor,
@@ -208,6 +267,9 @@ export function AppShell({
       periodMonth,
       hideBalance,
       toggleHideBalance,
+      language,
+      setLanguage,
+      t,
       theme,
       toggleTheme,
       sidebarBalanceMinor,
@@ -238,11 +300,13 @@ export function AppShell({
         </div>
       </div>
 
-      <TransactionDrawer
-        open={drawerOpen}
-        prefill={drawerPrefill}
-        onClose={closeTransactionDrawer}
-      />
+      {!isAdminOnly ? (
+        <TransactionDrawer
+          open={drawerOpen}
+          prefill={drawerPrefill}
+          onClose={closeTransactionDrawer}
+        />
+      ) : null}
 
       {toasts.length > 0 ? (
         <div

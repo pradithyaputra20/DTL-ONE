@@ -15,18 +15,30 @@ function resolveLaravelApiBase(): string | null {
 }
 
 export function middleware(req: NextRequest) {
-  const laravelBase = resolveLaravelApiBase();
-  if (!laravelBase) {
-    // Local standalone SQLite mode or fallback before Laravel backend URL is configured.
-    return NextResponse.next();
+  const { pathname } = req.nextUrl;
+
+  if (pathname.startsWith('/api/v1')) {
+    const laravelBase = resolveLaravelApiBase();
+    if (!laravelBase) {
+      return NextResponse.next();
+    }
+    const subPath = pathname.replace(/^\/api\/v1/, '');
+    const targetUrl = new URL(`${laravelBase}${subPath}${req.nextUrl.search}`);
+    return NextResponse.rewrite(targetUrl);
   }
 
-  // Forward /api/v1/<rest><search> directly to Laravel + MySQL API.
-  const subPath = req.nextUrl.pathname.replace(/^\/api\/v1/, '');
-  const targetUrl = new URL(`${laravelBase}${subPath}${req.nextUrl.search}`);
-  return NextResponse.rewrite(targetUrl);
+  // Forward current pathname to server layouts so RBAC redirects happen server-side before rendering.
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set('x-dtl-pathname', pathname);
+  return NextResponse.next({
+    request: {
+      headers: requestHeaders,
+    },
+  });
 }
 
 export const config = {
-  matcher: ['/api/v1/:path*'],
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|brand/|icons/|manifest.json|sw.js).*)',
+  ],
 };

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/api/http';
 import { verifyPassword } from '@/lib/auth/password';
+import { getHomePathForRole } from '@/lib/auth/roles';
 import {
   cookieOptions,
   createSession,
@@ -16,6 +17,8 @@ interface UserAuthRow {
   id: number;
   email: string;
   password_hash: string;
+  role: string;
+  role_approval_status: string | null;
   status: string;
   email_verified_at: string | null;
 }
@@ -49,7 +52,7 @@ export async function POST(req: NextRequest) {
     const db = await getDb();
     const userRow = await db.get<UserAuthRow>(
       `
-        SELECT id, email, password_hash, status, email_verified_at
+        SELECT id, email, password_hash, role, role_approval_status, status, email_verified_at
         FROM users
         WHERE LOWER(email) = ? OR LOWER(username) = ? OR LOWER(username) = ?
       `,
@@ -89,6 +92,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (userRow.role_approval_status === 'pending') {
+      return fail(
+        'Your account is awaiting Super Admin authorization before you can sign in.',
+        403,
+        { email: [userRow.email], code: ['APPROVAL_PENDING'] }
+      );
+    }
+
+    if (userRow.role_approval_status === 'rejected') {
+      return fail(
+        'Your account authorization request was declined by Super Admin.',
+        403,
+        { email: [userRow.email], code: ['APPROVAL_REJECTED'] }
+      );
+    }
+
     const userId = Number(userRow.id);
     const now = new Date().toISOString();
     await db.run('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?', now, now, userId);
@@ -99,7 +118,8 @@ export async function POST(req: NextRequest) {
       return fail('Failed to load account profile', 500);
     }
 
-    const response = ok(sessionUser, 'Signed in');
+    const redirectTo = getHomePathForRole(sessionUser.role);
+    const response = ok({ ...sessionUser, redirectTo }, 'Signed in');
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOptions(expiresAt));
     return response;
   } catch (err) {

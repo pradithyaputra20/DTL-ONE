@@ -1,9 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { fail, ok, requireAuth } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+function generateAuthCode(): string {
+  const hex = randomBytes(4).toString('hex').toUpperCase();
+  return `DTL-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+}
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth(req);
@@ -13,7 +19,9 @@ export async function GET(req: NextRequest) {
   }
 
   const db = await getDb();
-  const rows = await db.all('SELECT id, email, invitation_status, invited_role, expires_at, created_at FROM allowed_emails ORDER BY id DESC') as Array<Record<string, unknown>>;
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT id, email, invitation_status, invited_role, workspace_id, auth_code, expires_at, created_at FROM allowed_emails ORDER BY id DESC'
+  );
 
   return ok(
     rows.map((r) => ({
@@ -21,6 +29,8 @@ export async function GET(req: NextRequest) {
       email: String(r.email),
       invitationStatus: String(r.invitation_status),
       invitedRole: String(r.invited_role ?? 'admin'),
+      workspaceId: r.workspace_id ? Number(r.workspace_id) : null,
+      authCode: r.auth_code ? String(r.auth_code) : null,
       expiresAt: r.expires_at ? String(r.expires_at) : null,
       createdAt: String(r.created_at),
     }))
@@ -48,12 +58,22 @@ export async function POST(req: NextRequest) {
   const db = await getDb();
   const now = new Date().toISOString();
   const expiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString();
+  const authCode = generateAuthCode();
 
   try {
-    const res = await db.run(`
-        INSERT INTO allowed_emails (email, invitation_status, invited_role, invited_by, expires_at, created_at)
-        VALUES (?, 'invited', ?, ?, ?, ?)
-      `, email, invitedRole, auth.user.id, expiresAt, now);
+    const res = await db.run(
+      `
+        INSERT INTO allowed_emails (email, invitation_status, invited_role, workspace_id, auth_code, invited_by, expires_at, created_at)
+        VALUES (?, 'invited', ?, ?, ?, ?, ?, ?)
+      `,
+      email,
+      invitedRole,
+      auth.workspaceId,
+      authCode,
+      auth.user.id,
+      expiresAt,
+      now
+    );
 
     return ok(
       {
@@ -61,10 +81,12 @@ export async function POST(req: NextRequest) {
         email,
         invitationStatus: 'invited',
         invitedRole,
+        workspaceId: auth.workspaceId,
+        authCode,
         expiresAt,
         createdAt: now,
       },
-      'Invitation added to allowlist',
+      'Invitation and authorization code created',
       201
     );
   } catch {

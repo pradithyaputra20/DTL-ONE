@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
-import { fail, parseIntId, requireAuth } from '@/lib/api/http';
+import { fail, parseIntId, requireSuperAdmin } from '@/lib/api/http';
 import { getUploadsDir } from '@/lib/config/runtime';
 import { getDb } from '@/lib/db/client';
 
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(req: NextRequest, context: RouteContext) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id } = await context.params;

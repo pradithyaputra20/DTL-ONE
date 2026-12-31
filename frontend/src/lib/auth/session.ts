@@ -84,8 +84,8 @@ export async function createSession(
   options?: { rememberMe?: boolean }
 ): Promise<{ token: string; expiresAt: string }> {
   const database = db ?? (await getDb());
-  const userRow = await database.get<{ email: string }>(
-    'SELECT email FROM users WHERE id = ? AND status = ?',
+  const userRow = await database.get<{ email: string; role: string }>(
+    'SELECT email, role FROM users WHERE id = ? AND status = ?',
     userId,
     'active'
   );
@@ -104,6 +104,12 @@ export async function createSession(
       userId
     );
     wsId = first?.workspace_id;
+    if (!wsId && userRow.role === 'super_admin') {
+      const anyWs = await database.get<{ workspace_id: number }>(
+        'SELECT id AS workspace_id FROM workspaces ORDER BY id ASC LIMIT 1'
+      );
+      wsId = anyWs?.workspace_id;
+    }
   }
 
   const nowMs = Date.now();
@@ -144,7 +150,7 @@ export async function loadUserWithWorkspaces(
     `
       SELECT u.id, u.name, u.first_name, u.last_name, u.phone, u.username,
              u.email, u.email_verified_at, u.role, u.requested_role, u.role_approval_status, u.status,
-             s.default_currency, s.timezone, s.date_format, s.theme, s.hide_balance, s.payday_day
+             s.default_currency, s.timezone, s.date_format, s.language, s.theme, s.hide_balance, s.payday_day
       FROM users u
       LEFT JOIN user_settings s ON s.user_id = u.id
       WHERE u.id = ?
@@ -153,17 +159,32 @@ export async function loadUserWithWorkspaces(
   );
 
   if (!row || row.status !== 'active') return null;
+  // Unapproved or rejected Admin accounts cannot hold an active session.
+  if (row.role === 'admin' && row.role_approval_status && row.role_approval_status !== 'approved') {
+    return null;
+  }
 
-  const workspaceRows = await database.all<Record<string, unknown>>(
-    `
-      SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, m.role
-      FROM workspaces w
-      JOIN workspace_members m ON m.workspace_id = w.id
-      WHERE m.user_id = ? AND m.status = 'active'
-      ORDER BY w.id ASC
-    `,
-    userId
-  );
+  const workspaceRows =
+    row.role === 'super_admin'
+      ? await database.all<Record<string, unknown>>(
+          `
+            SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, COALESCE(m.role, 'super_admin') AS role
+            FROM workspaces w
+            LEFT JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = ? AND m.status = 'active'
+            ORDER BY w.id ASC
+          `,
+          userId
+        )
+      : await database.all<Record<string, unknown>>(
+          `
+            SELECT w.id, w.name, w.type, w.owner_user_id, w.default_currency, m.role
+            FROM workspaces w
+            JOIN workspace_members m ON m.workspace_id = w.id
+            WHERE m.user_id = ? AND m.status = 'active'
+            ORDER BY w.id ASC
+          `,
+          userId
+        );
 
   const workspaces: WorkspaceSummary[] = workspaceRows.map((w) => ({
     id: Number(w.id),
@@ -195,6 +216,7 @@ export async function loadUserWithWorkspaces(
     defaultCurrency: String(row.default_currency ?? 'IDR'),
     timezone: String(row.timezone ?? 'Asia/Jakarta'),
     dateFormat: String(row.date_format ?? 'DD/MM/YYYY'),
+    language: row.language === 'id' ? 'id' : 'en',
     theme: row.theme === 'dark' ? 'dark' : 'light',
     hideBalance: Boolean(row.hide_balance),
     paydayDay: Number(row.payday_day ?? 25),
@@ -304,12 +326,21 @@ export async function setActiveWorkspaceForToken(
   db?: DbClient
 ): Promise<{ ok: boolean; rotatedToken?: string; expiresAt?: string }> {
   const database = db ?? (await getDb());
-  const membership = await database.get(
-    `SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`,
-    workspaceId,
+  const userRow = await database.get<{ role: string }>(
+    "SELECT role FROM users WHERE id = ? AND status = 'active'",
     userId
   );
-  if (!membership) return { ok: false };
+  if (userRow?.role === 'super_admin') {
+    const exists = await database.get('SELECT 1 FROM workspaces WHERE id = ?', workspaceId);
+    if (!exists) return { ok: false };
+  } else {
+    const membership = await database.get(
+      `SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`,
+      workspaceId,
+      userId
+    );
+    if (!membership) return { ok: false };
+  }
 
   const oldHash = hashSessionToken(token);
   if (token.startsWith('v1.')) {
@@ -381,6 +412,15 @@ export async function assertWorkspaceMember(
 ): Promise<{ workspaceId: number; role: UserRole } | null> {
   const database = db ?? (await getDb());
   const targetId = requestedWorkspaceId && requestedWorkspaceId > 0 ? requestedWorkspaceId : user.activeWorkspaceId;
+  if (user.role === 'super_admin') {
+    if (targetId > 0) {
+      const ws = await database.get<{ id: number }>('SELECT id FROM workspaces WHERE id = ?', targetId);
+      if (ws) return { workspaceId: Number(ws.id), role: 'super_admin' };
+    }
+    const first = await database.get<{ id: number }>('SELECT id FROM workspaces ORDER BY id ASC LIMIT 1');
+    if (first) return { workspaceId: Number(first.id), role: 'super_admin' };
+    return null;
+  }
   const row = await database.get<{ role: string }>(
     `SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND status = 'active'`,
     targetId,

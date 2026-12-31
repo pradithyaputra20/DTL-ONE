@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth, resolveMinorAmount } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireSuperAdmin, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 
 export const runtime = 'nodejs';
@@ -13,7 +13,7 @@ interface PatchSplitBillBody {
 }
 
 export async function PATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -98,7 +98,7 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
 export const PUT = PATCH;
 
 export async function DELETE(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;

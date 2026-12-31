@@ -30,6 +30,7 @@ export async function POST(req: NextRequest) {
       accountName?: unknown;
       password?: unknown;
       role?: unknown;
+      authCode?: unknown;
     } | null;
 
     let firstName = typeof body?.firstName === 'string' ? body.firstName.trim() : '';
@@ -48,6 +49,10 @@ export async function POST(req: NextRequest) {
         : email.split('@')[0] || '';
     const password = typeof body?.password === 'string' ? body.password : '';
     const requestedRole = body?.role === 'super_admin' ? 'super_admin' : 'admin';
+    const authCode =
+      typeof body?.authCode === 'string' && body.authCode.trim()
+        ? body.authCode.trim().toUpperCase().slice(0, 32)
+        : null;
 
     const errors: Record<string, string[]> = {};
     if (firstName.length < 2 || firstName.length > 50) {
@@ -168,10 +173,10 @@ export async function POST(req: NextRequest) {
       `
         INSERT INTO pending_registrations (
           email, username, first_name, last_name, phone, password_hash,
-          requested_role, otp_hash, otp_expires_at, attempts, resend_available_at,
+          requested_role, auth_code, otp_hash, otp_expires_at, attempts, resend_available_at,
           created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
         ON CONFLICT(email) DO UPDATE SET
           username = excluded.username,
           first_name = excluded.first_name,
@@ -179,6 +184,7 @@ export async function POST(req: NextRequest) {
           phone = excluded.phone,
           password_hash = excluded.password_hash,
           requested_role = excluded.requested_role,
+          auth_code = excluded.auth_code,
           otp_hash = excluded.otp_hash,
           otp_expires_at = excluded.otp_expires_at,
           attempts = 0,
@@ -192,6 +198,7 @@ export async function POST(req: NextRequest) {
       phone,
       passwordHash,
       requestedRole,
+      authCode,
       otpHash,
       otpExpiresAt,
       resendAvailableAt,

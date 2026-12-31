@@ -299,6 +299,9 @@ export async function seedIfEmpty(db: DbClient): Promise<void> {
       )
     ).lastInsertRowid;
 
+    await tx.run(`INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, status, joined_at) VALUES (?, ?, 'workspace_owner', 'active', ?)`, personalWsId, adminId, now);
+    await tx.run(`INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, status, joined_at) VALUES (?, ?, 'workspace_owner', 'active', ?)`, coupleWsId, adminId, now);
+    await tx.run(`INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, status, joined_at) VALUES (?, ?, 'workspace_owner', 'active', ?)`, businessWsId, adminId, now);
     await tx.run(`INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at) VALUES (?, ?, 'workspace_owner', 'active', ?)`, personalWsId, dithsyaId, now);
     await tx.run(`INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at) VALUES (?, ?, 'workspace_owner', 'active', ?)`, coupleWsId, dithsyaId, now);
     await tx.run(`INSERT INTO workspace_members (workspace_id, user_id, role, status, joined_at) VALUES (?, ?, 'workspace_member', 'active', ?)`, coupleWsId, partnerId, now);

@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth, resolveMinorAmount } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireSuperAdmin, resolveMinorAmount } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { createTransaction } from '@/lib/finance/ledger';
 import { todayJakartaISO } from '@/lib/finance/money';
@@ -16,7 +16,7 @@ interface PaymentBody {
 }
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;

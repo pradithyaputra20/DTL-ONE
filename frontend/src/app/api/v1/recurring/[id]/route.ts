@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { fail, ok, parseIntId, requireAuth } from '@/lib/api/http';
+import { fail, ok, parseIntId, requireSuperAdmin } from '@/lib/api/http';
 import { getDb } from '@/lib/db/client';
 import { createTransaction } from '@/lib/finance/ledger';
 import { todayJakartaISO } from '@/lib/finance/money';
@@ -31,7 +31,7 @@ function advanceDate(isoDate: string, frequency: string, intervalValue: number):
 }
 
 export async function POST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -162,7 +162,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
 }
 
 export async function PATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
@@ -194,7 +194,7 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ id: s
 export const PUT = PATCH;
 
 export async function DELETE(req: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req);
+  const auth = await requireSuperAdmin(req);
   if (auth.error) return auth.error;
 
   const { id: rawId } = await context.params;
